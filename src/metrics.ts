@@ -23,26 +23,21 @@ export function hash(...parts: (string | undefined)[]) {
 
 // Custom IDs can contain paths, credentials or arbitrary user-provided text.
 const known = new Set([
-  "build", "plan", "explore", "general", "worker", "worker-hard", "orchestrator",
+  "build", "plan", "explore", "general", "compaction", "lead", "orchestrator", "scout",
+  "qa", "reviewer", "worker-lite", "worker", "worker-hard",
   "read", "write", "edit", "patch", "apply_patch", "shell", "bash", "glob", "grep",
   "subagent", "question", "webfetch", "websearch",
-  "openai", "anthropic", "google", "opencode", "github-copilot",
+  "openai", "anthropic", "google", "opencode", "github-copilot", "claude-agent", "opencode-go",
+  "gpt-5", "gpt-6.3-astra", "opus", "sonnet", "muse-ember-1.1-free", "deepseek-v4.1-flash",
 ])
 
-function publicID(id: string) {
-  return id.length <= 32 && (known.has(id)
-    || /^gpt-\d+(?:\.\d+)?(?:-mini|-codex|-nano|-astra)?$/.test(id)
-    || /^claude-(?:opus|sonnet|haiku)-\d+(?:[.-]\d+)?$/.test(id)
-    || /^gemini-\d+(?:\.\d+)?-(?:flash|pro)$/.test(id))
-}
-
 function label(id: string) {
-  return publicID(id) ? id : `#${hash(id).slice(0, 10)}`
+  return known.has(id) ? id : `#${hash(id).slice(0, 10)}`
 }
 
 export function validLabel(value: string) {
   return value === "" || value === "?" || (value.length <= 100
-    && value.split(/[ /]/).every(part => publicID(part) || /^#[a-f0-9]{10}$/.test(part)))
+    && value.split(/[ /]/).every(part => known.has(part) || /^#[a-f0-9]{10}$/.test(part)))
 }
 
 type Start = { label: string; at?: number; first?: number }

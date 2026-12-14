@@ -1,0 +1,198 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "default_agent": "lead",
+  "experimental": {
+    // 복합 작업만 lead → orchestrator → 담당자까지 내려간다.
+    "subagent_depth": 2,
+  },
+
+  // 모든 작업자 공통. 에이전트별 shell 전체 허용을 뒤에 추가하면 ask가 덮어써진다.
+  // 일반 push는 매번 'Allow once'로 승인한다. git -C <repo> ... 형태도 포함한다.
+  "permissions": [
+    { "action": "shell", "resource": "git push *", "effect": "ask" },
+    { "action": "shell", "resource": "git -* push *", "effect": "ask" },
+    { "action": "shell", "resource": "git reset *", "effect": "ask" },
+    { "action": "shell", "resource": "git -* reset *", "effect": "ask" },
+    { "action": "shell", "resource": "git clean *", "effect": "ask" },
+    { "action": "shell", "resource": "git -* clean *", "effect": "ask" },
+    { "action": "shell", "resource": "rm *", "effect": "ask" },
+    { "action": "shell", "resource": "docker compose *down*", "effect": "ask" },
+    { "action": "shell", "resource": "docker compose *rm*", "effect": "ask" },
+    { "action": "shell", "resource": "docker rm *", "effect": "ask" },
+    { "action": "shell", "resource": "docker rmi *", "effect": "ask" },
+    { "action": "shell", "resource": "docker volume *", "effect": "ask" },
+    { "action": "shell", "resource": "docker system *", "effect": "ask" },
+    { "action": "shell", "resource": "kubectl *", "effect": "ask" },
+    { "action": "shell", "resource": "helm *", "effect": "ask" },
+    { "action": "shell", "resource": "gh pr merge *", "effect": "ask" },
+    { "action": "shell", "resource": "gh release *", "effect": "ask" },
+    { "action": "shell", "resource": "gh api *", "effect": "ask" },
+    { "action": "shell", "resource": "gh secret *", "effect": "ask" },
+    { "action": "shell", "resource": "eas *", "effect": "ask" },
+    { "action": "shell", "resource": "npx eas *", "effect": "ask" },
+    { "action": "shell", "resource": "npx eas-cli *", "effect": "ask" },
+    { "action": "shell", "resource": "sudo *", "effect": "deny" },
+  ],
+  // 저장된 승인이나 에이전트별 허용 규칙보다 우선하는 차단 규칙.
+  "policies": [
+    { "action": "tool.use", "resource": "shell:sudo *", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git* push *--force*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git* push *--mirror*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git* push -f*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git* push * -f*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git* push +*", "effect": "deny" },
+    { "action": "tool.use", "resource": "shell:git* push * +*", "effect": "deny" },
+  ],
+
+  "agents": {
+    "explore": { "model": "opencode/muse-ember-1.1-free#low" },
+    "general": { "model": "opencode/muse-ember-1.1-free#medium" },
+    "compaction": { "model": "claude-agent/sonnet#medium" },
+
+    // system은 이 설정 파일 기준으로 역할과 필요한 통신 양식만 조합한다.
+    // 단일 작업은 담당자를 직접 호출한다. 구현 권한은 작업자에게만 둔다.
+    "lead": {
+      "description": "Routes by scope and difficulty, checks evidence and communicates with the user.",
+      "mode": "primary",
+      "model": "openai/gpt-6.3-astra#medium",
+      "steps": 40,
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "scout", "effect": "allow" },
+        { "action": "subagent", "resource": "worker-lite", "effect": "allow" },
+        { "action": "subagent", "resource": "worker", "effect": "allow" },
+        { "action": "subagent", "resource": "worker-hard", "effect": "allow" },
+        { "action": "subagent", "resource": "qa", "effect": "allow" },
+        { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+        { "action": "subagent", "resource": "orchestrator", "effect": "allow" },
+        { "action": "edit", "resource": "*", "effect": "deny" },
+        { "action": "shell", "resource": "*", "effect": "ask" },
+        { "action": "shell", "resource": "git status --short", "effect": "allow" },
+        { "action": "shell", "resource": "git diff --no-ext-diff --no-textconv HEAD", "effect": "allow" },
+      ],
+      "system": "{file:.agent/roles/lead.md}\n\n{file:.agent/style.md}\n\n{file:.agent/protocol.md}\n\n{file:.agent/templates/task.md}\n\n{file:.agent/templates/result.md}\n\n{file:.agent/templates/discovery.md}\n\n{file:.agent/templates/review.md}\n\n{file:.agent/templates/escalation.md}",
+    },
+
+    // 복합 작업마다 별도의 계획 파일 하나만 관리한다. 셸·실행 도구는 작업자에게 위임한다.
+    "orchestrator": {
+      "description": "Coordinates dependent workstreams, repository boundaries, integration checks and risk-based review.",
+      "mode": "subagent",
+      "model": "claude-agent/opus#high",
+      "steps": 60,
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*.env*", "effect": "deny" },
+        { "action": "read", "resource": "*.env.example", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "edit", "resource": ".agent/plans/*.md", "effect": "allow" },
+        { "action": "subagent", "resource": "scout", "effect": "allow" },
+        { "action": "subagent", "resource": "worker-lite", "effect": "allow" },
+        { "action": "subagent", "resource": "worker", "effect": "allow" },
+        { "action": "subagent", "resource": "worker-hard", "effect": "allow" },
+        { "action": "subagent", "resource": "qa", "effect": "allow" },
+        { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+      ],
+      "system": "{file:.agent/roles/orchestrator.md}\n\n{file:.agent/style.md}\n\n{file:.agent/protocol.md}\n\n{file:.agent/templates/task.md}\n\n{file:.agent/templates/result.md}\n\n{file:.agent/templates/discovery.md}\n\n{file:.agent/templates/review.md}\n\n{file:.agent/templates/escalation.md}",
+    },
+
+    "scout": {
+      "description": "Read-only discovery of code paths, reusable patterns, dependencies and relevant tests.",
+      "mode": "subagent",
+      "model": "opencode/muse-ember-1.1-free#low",
+      "steps": 30,
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*.env*", "effect": "deny" },
+        { "action": "read", "resource": "*.env.example", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "webfetch", "resource": "*", "effect": "allow" },
+        { "action": "websearch", "resource": "*", "effect": "allow" },
+      ],
+      "system": "{file:.agent/roles/scout.md}\n\n{file:.agent/style.md}\n\n{file:.agent/templates/discovery.md}",
+    },
+
+    // 독립 실행 검증. 인자까지 고정하고 소스 수정, 자동 수정, 설치, 재위임은 허용하지 않는다.
+    "qa": {
+      "description": "Independently verify behavior with existing local tests, type checks and builds; report failures without fixing them.",
+      "mode": "subagent",
+      "model": "opencode-go/deepseek-v4.1-flash#high",
+      "steps": 30,
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*.env*", "effect": "deny" },
+        { "action": "read", "resource": "*.env.example", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "shell", "resource": "git status --short", "effect": "allow" },
+        { "action": "shell", "resource": "git diff --check", "effect": "allow" },
+        { "action": "shell", "resource": "node_modules/.bin/vitest run", "effect": "allow" },
+        { "action": "shell", "resource": "node_modules/.bin/jest --ci --runInBand", "effect": "allow" },
+        { "action": "shell", "resource": "node_modules/.bin/tsc --noEmit", "effect": "allow" },
+        { "action": "shell", "resource": ".venv/bin/pytest -q", "effect": "allow" },
+        { "action": "shell", "resource": ".venv/bin/ruff check .", "effect": "allow" },
+        { "action": "shell", "resource": "go test -mod=readonly ./...", "effect": "allow" },
+        { "action": "shell", "resource": "go build -mod=readonly -o /dev/null ./...", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run build", "effect": "allow" },
+        { "action": "shell", "resource": "yarn build", "effect": "allow" },
+      ],
+      "system": "{file:.agent/roles/qa.md}\n\n{file:.agent/style.md}\n\n{file:.agent/templates/task.md}\n\n{file:.agent/templates/result.md}",
+    },
+
+    // 저장소별 workdir에서 고정된 조회 명령만 실행한다. 신규 파일은 read로 확인한다.
+    "reviewer": {
+      "description": "Independent read-only review against requirements, actual changes and verification evidence.",
+      "mode": "subagent",
+      "model": "claude-agent/opus#high",
+      "steps": 30,
+      "permissions": [
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*.env*", "effect": "deny" },
+        { "action": "read", "resource": "*.env.example", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        { "action": "grep", "resource": "*", "effect": "allow" },
+        { "action": "shell", "resource": "git status --short", "effect": "allow" },
+        { "action": "shell", "resource": "git diff --no-ext-diff --no-textconv HEAD", "effect": "allow" },
+        { "action": "shell", "resource": "git diff --no-ext-diff --no-textconv --cached", "effect": "allow" },
+        { "action": "shell", "resource": "git diff --no-ext-diff --no-textconv", "effect": "allow" },
+      ],
+      "system": "{file:.agent/roles/reviewer.md}\n\n{file:.agent/style.md}\n\n{file:.agent/templates/review.md}",
+    },
+
+    "worker-lite": {
+      "description": "Bounded operations, builds, checks, logs, routine Git tasks and mechanical version edits.",
+      "mode": "subagent",
+      "model": "opencode/muse-ember-1.1-free#high",
+      "steps": 30,
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+      ],
+      "system": "{file:.agent/roles/worker.md}\n\n{file:.agent/roles/worker-lite.md}\n\n{file:.agent/style.md}\n\n{file:.agent/templates/task.md}\n\n{file:.agent/templates/result.md}",
+    },
+    "worker": {
+      "description": "Default for feature implementation, bug fixes, diagnosis, tests and refactoring.",
+      "mode": "subagent",
+      "model": "openai/gpt-6.3-astra#medium",
+      "steps": 80,
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+      ],
+      "system": "{file:.agent/roles/worker.md}\n\n{file:.agent/style.md}\n\n{file:.agent/templates/task.md}\n\n{file:.agent/templates/escalation.md}\n\n{file:.agent/templates/result.md}",
+    },
+    "worker-hard": {
+      "description": "Direct assignment for complex architecture, concurrency, migrations or hard debugging; also handles worker escalations.",
+      "mode": "subagent",
+      "model": "openai/gpt-6.3-astra#xhigh",
+      "steps": 80,
+      "permissions": [
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+      ],
+      "system": "{file:.agent/roles/worker.md}\n\n{file:.agent/roles/worker-hard.md}\n\n{file:.agent/style.md}\n\n{file:.agent/templates/task.md}\n\n{file:.agent/templates/escalation.md}\n\n{file:.agent/templates/result.md}",
+    },
+  },
+}

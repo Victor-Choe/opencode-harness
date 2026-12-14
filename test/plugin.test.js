@@ -1,7 +1,12 @@
 import assert from "node:assert/strict"
+import { execFile } from "node:child_process"
 import { once } from "node:events"
-import { test } from "node:test"
+import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { join } from "node:path"
+import { DatabaseSync } from "node:sqlite"
+import { afterEach, beforeEach, test } from "node:test"
 import { setImmediate } from "node:timers/promises"
+import { promisify } from "node:util"
 import { OpenCode } from "@opencode/client"
 import { Host } from "@opencode/plugin/host"
 
@@ -12,6 +17,24 @@ const { Stats } = await Host.load(paths.rpc)
 const location = { directory: "/private/project", project: { id: "private-project", canonical: "/private/project" } }
 const model = { providerID: "openai", id: "gpt-5" }
 let seq = 0
+let temp, dir, file
+
+beforeEach(() => {
+  temp = mkdtempSync(join(process.cwd(), ".fixtures-db-"))
+  process.env.XDG_DATA_HOME = temp
+  dir = join(temp, "opencode-harness")
+  file = join(dir, "harness.db")
+})
+afterEach(() => rmSync(temp, { recursive: true, force: true }))
+
+function rows() {
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    return db.prepare("SELECT * FROM samples").all()
+  } finally {
+    db.close()
+  }
+}
 
 function event(type, created, data = {}) {
   return {
@@ -20,27 +43,12 @@ function event(type, created, data = {}) {
   }
 }
 
-function memory() {
-  const rows = new Map()
-  return {
-    rows,
-    async get(key) { return rows.get(key) },
-    async set(key, value) { rows.set(key, structuredClone(value)) },
-    async remove(key) { rows.delete(key) },
-    async scan({ prefix, limit, after = "" }) {
-      const keys = [...rows.keys()].filter(key => key.startsWith(prefix) && key > after).sort()
-      const entries = keys.slice(0, limit).map(key => ({ key, value: rows.get(key) }))
-      return { entries, next: keys.length > limit ? entries.at(-1).key : undefined }
-    },
-  }
-}
-
-// Exercise the built V2 package, using only in-memory storage and a synthetic event stream.
-async function fixture(events, storage = memory(), scope = location, stream = "open") {
+async function fixture(events, { scope = location, stream = "open", check } = {}) {
   const consumed = Promise.withResolvers()
   let summary, signal, subscribed
   const cleanup = await server.setup({
-    location: scope, storage,
+    location: scope,
+    get storage() { throw new Error("Host storage must not be used") },
     rpc: { async register(definition, handlers) {
       assert.deepEqual(definition, Stats)
       summary = handlers.summary
@@ -49,7 +57,10 @@ async function fixture(events, storage = memory(), scope = location, stream = "o
       signal = options.signal
       subscribed = options.types
       try {
-        for (const item of events) if (subscribed.includes(item.type)) yield item
+        for (const item of events) {
+          if (typeof item === "function") await item()
+          else if (subscribed.includes(item.type)) yield item
+        }
       } finally {
         consumed.resolve()
       }
@@ -57,33 +68,38 @@ async function fixture(events, storage = memory(), scope = location, stream = "o
       if (stream === "open" && !signal.aborted) await once(signal, "abort")
     } },
   })
-  await consumed.promise
-  await setImmediate() // Let normal completion or iterator rejection reach the observer.
-  const text = await summary({ workspaceID: scope.workspaceID })
-  await cleanup()
-  assert.ok(signal.aborted)
-  return { text, summary, storage, subscribed }
+  try {
+    await consumed.promise
+    await setImmediate()
+    const text = await summary({ workspaceID: scope.workspaceID })
+    await check?.(summary)
+    return { text, subscribed }
+  } finally {
+    await cleanup()
+    assert.ok(signal.aborted)
+  }
 }
 
-test("SDK host loads both parts; the TUI slash command makes only one location-scoped read RPC", async () => {
+test("the built TUI command makes only one location-scoped read RPC", async () => {
   assert.equal(server.id, "victor-choe-harness")
-  const { summary } = await fixture([event("execution.failed", 10)])
   const requests = []
-  const client = OpenCode.make({
-    baseUrl: "http://fixture.invalid",
-    fetch: async (url, init) => {
-      requests.push([url.pathname, url.searchParams.get("location[directory]"), JSON.parse(init.body)])
-      return Response.json({ output: await summary({}) })
-    },
-  })
   let command, message
-  tui.setup({
-    client, location: { directory: location.directory },
-    keymap: { layer(factory) { command = factory().commands[0] } },
-    ui: { dialog: { async alert(options) { message = options.message } } },
-  })
-  assert.equal(command.slash.name, "harness-stats")
-  await command.run()
+  await fixture([event("execution.failed", 10)], { check: async summary => {
+    const client = OpenCode.make({
+      baseUrl: "http://fixture.invalid",
+      fetch: async (url, init) => {
+        requests.push([url.pathname, url.searchParams.get("location[directory]"), JSON.parse(init.body)])
+        return Response.json({ output: await summary({}) })
+      },
+    })
+    tui.setup({
+      client, location: { directory: location.directory },
+      keymap: { layer(factory) { command = factory().commands[0] } },
+      ui: { dialog: { async alert(options) { message = options.message } } },
+    })
+    assert.equal(command.slash.name, "harness-stats")
+    await command.run()
+  } })
   assert.deepEqual(requests, [[`/api/rpc/${Stats.id}/summary`, location.directory, { input: {} }]])
   assert.match(message, /실행 종료 1건 · 실패 1/)
   assert.match(message, /작업 성공 여부와 무관/)
@@ -121,45 +137,48 @@ test("interleaved steps and reused tool IDs measure only paired intervals, inclu
   assert.match(text, /shell · 1건\/실패 1 · 10ms/)
 })
 
-test("missing or foreign locations are ignored; persistence survives reload and isolates scopes", async () => {
+test("missing and foreign events are ignored; reopening preserves only matching scope", async t => {
+  const close = t.mock.method(DatabaseSync.prototype, "close")
   const other = { ...location, workspaceID: "other" }
-  const { storage, text, summary } = await fixture([
+  const { text } = await fixture([
     { ...event("execution.failed", 1), location: undefined },
     { ...event("execution.failed", 2), location: { directory: `${location.directory}/nested` } },
     { ...event("execution.failed", 3), location: other },
     event("execution.succeeded", 4),
-  ])
+  ], { check: async summary => assert.match(await summary({ workspaceID: "other" }), /현재 워크스페이스/) })
+  assert.equal(close.mock.callCount(), 1)
   assert.match(text, /최근 기록 1건/)
-  assert.match(await summary({ workspaceID: other.workspaceID }), /현재 워크스페이스/)
-  assert.equal((await fixture([], storage)).text, text)
-  assert.match((await fixture([], storage, other)).text, /최근 기록 0건/)
-  const unrelated = { ...location, project: { ...location.project, id: "other" } }
-  assert.match((await fixture([], storage, unrelated)).text, /최근 기록 0건/)
+  assert.equal((await fixture([])).text, text)
+  for (const scope of [other, { ...location, directory: "/other" }, { ...location, project: { ...location.project, id: "other" } }])
+    assert.match((await fixture([], { scope })).text, /최근 기록 0건/)
 })
 
-test("overlapping observers keep the latest 128 records without overwriting other projects", async () => {
-  const storage = memory()
-  const other = { ...location, project: { ...location.project, id: "other" } }
-  await fixture([event("execution.failed", 1)], storage, other)
-  await Promise.all([0, 1].map(offset => fixture(Array.from({ length: 80 }, (_, i) =>
-    event(i < 16 ? "execution.failed" : "execution.succeeded", 2 * i + offset)), storage)))
-  assert.equal(storage.rows.size, 129)
-  assert.match((await fixture([], storage)).text, /실행 종료 128건 · 실패 0/)
-  assert.match((await fixture([], storage, other)).text, /실행 종료 1건 · 실패 1/)
+test("independent writer processes atomically retain the latest 128 per scope", async () => {
+  await fixture([event("execution.failed", 1)])
+  const worker = `
+    import { history } from "./dist/database.js"
+    const db = history("other")
+    for (let i = Number(process.argv[1]); i < 160; i += 2)
+      db.append(i, String(i), { kind: "execution", status: "ended", label: "", ms: null, first: null })
+    db.close()
+  `
+  await Promise.all(["0", "1"].map(i => promisify(execFile)(process.execPath, ["--input-type=module", "-e", worker, i])))
+  const stored = rows()
+  assert.equal(stored.length, 129)
+  assert.equal(Math.min(...stored.filter(row => row.scope === "other").map(row => row.created)), 32)
+  assert.match((await fixture([])).text, /실행 종료 1건 · 실패 1/)
 })
 
-test("eviction omits missing durations and a replay cannot erase the measured sample", async () => {
+test("eviction omits missing durations and a replay cannot erase a measured sample", async () => {
   const starts = Array.from({ length: 257 }, (_, i) =>
     event("step.started", i, { started: i, agent: "build", model, assistantMessageID: `msg${i}` }))
   const end = event("step.ended", 300, { assistantMessageID: "msg256", finish: "stop" })
-  const { text, storage } = await fixture([
-    ...starts, event("step.failed", 290, { assistantMessageID: "msg0" }), end,
-  ])
+  const { text } = await fixture([...starts, event("step.failed", 290, { assistantMessageID: "msg0" }), end])
   assert.match(text, /단계 2건 · 실패 1\n평균 44ms \(1건\)/)
-  assert.equal((await fixture([end], storage)).text, text)
+  assert.equal((await fixture([end])).text, text)
 })
 
-test("never read payloads or errors; mask unknown IDs in both keys and displayed values", async () => {
+test("no payload reads or sensitive values in SQLite, keys or report; restrictive modes", async () => {
   const secret = "private-api-key"
   const msg = { assistantMessageID: "private-message" }
   const tool = { ...msg, id: "private-tool" }
@@ -176,103 +195,87 @@ test("never read payloads or errors; mask unknown IDs in both keys and displayed
       Object.defineProperty(item.data, key, { get() { throw new Error(secret) } })
     }
   }
-  const { storage, text, subscribed } = await fixture(events)
-  assert.equal(storage.rows.size, 3)
+  const { text, subscribed } = await fixture(events, { check: async () => {
+    for (const suffix of ["-wal", "-shm"]) assert.equal(statSync(file + suffix).mode & 0o777, 0o600)
+  } })
+  assert.equal(rows().length, 3)
   assert.match(text, /#[a-f0-9]{10}/)
-  assert.doesNotMatch(JSON.stringify([...storage.rows]) + text, /private/)
+  assert.doesNotMatch(readFileSync(file, "latin1") + text, /private/)
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.equal(statSync(dir).mode & 0o777, 0o700)
   assert.ok(!subscribed.some(type => /text|reasoning|prompt|input\.delta/.test(type)))
 })
 
-test("a late partial observer cannot erase measured milliseconds or first-token timing", async () => {
-  const storage = memory()
-  const set = storage.set
-  const paused = Promise.withResolvers()
-  const resume = Promise.withResolvers()
-  storage.set = async (key, value) => {
-    if (value.first === null) {
-      paused.resolve()
-      await resume.promise
-    }
-    await set(key, value)
-  }
+test("empty XDG_DATA_HOME uses a private HOME fallback", async () => {
+  const script = `import("./dist/database.js").then(({ history }) => {
+    const db = history("fixture")
+    db.read()
+    db.close()
+  })`
+  await promisify(execFile)(process.execPath, ["-e", script], {
+    env: { HOME: temp, XDG_DATA_HOME: "", TMPDIR: temp },
+  })
+  assert.equal(statSync(join(temp, ".local/share/opencode-harness/harness.db")).mode & 0o777, 0o600)
+})
+
+test("overlapping readers preserve first-token milliseconds and combine partial tool observations", async () => {
   const at = 1_800_000_000_000
   const msg = { assistantMessageID: "step" }
   const start = event("step.started", at + 200, { ...msg, started: at, agent: "worker", model })
   const end = event("step.ended", at + 1600, { ...msg, finish: "stop" })
-  const partial = fixture([end], storage)
-  await paused.promise
-  await fixture([start, event("step.first-token", at + 305, msg), end], storage)
-  resume.resolve()
-  assert.match((await partial).text, /worker openai\/gpt-5 · 1건\/실패 0 · 1600ms/)
-  const { text } = await fixture([start, end], storage)
-  assert.equal(storage.rows.size, 1)
+  const tool = { ...msg, id: "call" }
+  const success = event("tool.success", at + 80, tool)
+  await Promise.all([
+    fixture([start, event("step.first-token", at + 305, msg), end, event("tool.input.started", at + 10, { ...tool, name: "read" }), success]),
+    fixture([end, event("tool.called", at + 20, tool), success]),
+  ])
+  const { text } = await fixture([start, end])
+  assert.equal(rows().length, 2)
   assert.match(text, /단계 1건 · 실패 0\n평균 1600ms \(1건\)/)
   assert.match(text, /첫 토큰 평균 305ms \(1건\)/)
-})
-
-test("exclusive scan cursors merge complementary tool observations across pages and legacy keys", async () => {
-  const storage = memory()
-  const scan = storage.scan
-  storage.scan = options => scan({ ...options, limit: 1 })
-  const tool = { assistantMessageID: "msg", id: "call" }
-  const end = event("tool.success", 80, tool)
-  await fixture([event("tool.input.started", 10, { ...tool, name: "read" }), end], storage)
-  const [[key, row]] = storage.rows
-  storage.rows.clear()
-  storage.rows.set(key.split(":")[0], row)
-  const { text } = await fixture([event("tool.called", 20, tool), end], storage)
   assert.match(text, /read · 1건\/실패 0 · 60ms/)
-  assert.equal(storage.rows.size, 1)
 })
 
-test("transient per-event storage failures flag degraded collection and allow the next sample", async () => {
-  for (const method of ["set", "scan"]) {
-    const storage = memory()
-    const original = storage[method]
-    storage[method] = async (...args) => {
-      storage[method] = original
-      throw new Error("private transient failure")
-    }
-    const { text } = await fixture([event("execution.succeeded", 1), event("execution.failed", 2)], storage)
+test("a busy database drops one write, warns and continues after lock release", async () => {
+  await fixture([])
+  const lock = new DatabaseSync(file)
+  try {
+    lock.exec("BEGIN IMMEDIATE")
+    const { text } = await fixture([
+      event("execution.succeeded", 1), () => lock.exec("ROLLBACK"), event("execution.failed", 2),
+    ])
     assert.match(text, /일부 기록/)
-    assert.match(text, /실행 종료 \d+건 · 실패 1/)
-    assert.doesNotMatch(text, /private|중단되었습니다/)
+    assert.match(text, /실행 종료 1건 · 실패 1/)
+    assert.doesNotMatch(text, /중단되었습니다|busy|locked/i)
+  } finally {
+    lock.close()
   }
 })
 
-test("a pruning outage limits overflow and collection resumes after storage recovers", async () => {
-  const storage = memory()
-  const { set, remove } = storage
-  let failures = 5, peak = 0
-  storage.set = async (...args) => {
-    await set(...args)
-    peak = Math.max(peak, storage.rows.size)
-  }
-  storage.remove = async key => {
-    if (failures-- > 0) throw new Error("private cleanup failure")
-    await remove(key)
-  }
-  const events = Array.from({ length: 140 }, (_, i) => event("execution.succeeded", i))
-  const { text } = await fixture([...events, event("execution.failed", 200)], storage)
-  assert.equal(peak, 129)
-  assert.equal(storage.rows.size, 128)
-  assert.match(text, /일부 기록/)
-  assert.match(text, /실행 종료 128건 · 실패 1/)
-})
-
-test("an unexpected iterator end or exception reports stopped, not a per-event failure", async () => {
+test("unexpected iterator end or exception reports stopped, not a per-event failure", async () => {
   for (const stream of ["closed", "error"]) {
-    const { text } = await fixture([event("execution.succeeded", 1)], memory(), location, stream)
+    const { text } = await fixture([event("execution.succeeded", 1)], { stream })
     assert.match(text, /수집이 중단되었습니다/)
-    assert.match(text, /실행 종료 1건/)
     assert.doesNotMatch(text, /private|일부 기록/)
   }
 })
 
-test("storage errors never escape into a session or become report content", async () => {
-  const storage = memory()
-  storage.scan = async () => { throw new Error("private credentials") }
-  const { text } = await fixture([event("execution.succeeded", 1)], storage)
-  assert.match(text, /저장된 통계를 읽지 못했습니다/)
-  assert.doesNotMatch(text, /private/)
+test("unsafe storage permissions, symlinks and corrupt databases fail closed without raw errors", async () => {
+  const target = join(temp, "private")
+  writeFileSync(target, "private contents", { mode: 0o600 })
+  mkdirSync(dir, { mode: 0o700 })
+  const failure = async () => {
+    const { text } = await fixture([event("execution.failed", 1)])
+    assert.match(text, /저장된 통계를 읽지 못했습니다/)
+    assert.doesNotMatch(text, /private|SQLITE|fixtures/)
+  }
+  symlinkSync(target, file)
+  await failure()
+  assert.equal(readFileSync(target, "utf8"), "private contents")
+  rmSync(file)
+  chmodSync(dir, 0o755)
+  await failure()
+  chmodSync(dir, 0o700)
+  writeFileSync(file, "private invalid database", { mode: 0o600 })
+  await failure()
 })
