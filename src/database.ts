@@ -1,12 +1,15 @@
-import { closeSync, lstatSync, mkdirSync, openSync } from "node:fs"
+import { closeSync, lstatSync, mkdirSync, openSync, realpathSync } from "node:fs"
 import { createRequire } from "node:module"
-import { homedir } from "node:os"
-import { isAbsolute, join } from "node:path"
+import { dirname, join } from "node:path"
+import { fileURLToPath } from "node:url"
 import type { DatabaseSync } from "node:sqlite"
 import { hash, type Sample } from "./metrics.js"
 import { isSample } from "./report.js"
 
 const load = createRequire(import.meta.url)
+// The SDK may add a reload query to the module URL. Neither the host's
+// working directory nor the observed project's location is a storage root.
+const root = dirname(dirname(fileURLToPath(import.meta.url)))
 
 function check(path: string, directory = false) {
   const stat = lstatSync(path, { throwIfNoEntry: false })
@@ -17,23 +20,59 @@ function check(path: string, directory = false) {
   return true
 }
 
-function filename() {
-  const base = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share")
-  if (!isAbsolute(base)) throw new Error("Expected an absolute data directory")
-  const dir = join(base, "opencode-harness")
-  mkdirSync(dir, { recursive: true, mode: 0o700 })
+export function databasePath() {
+  const info = lstatSync(root)
+  if (realpathSync(root) !== root || !info.isDirectory() || (info.mode & 0o022)
+    || (process.getuid && info.uid !== process.getuid())) throw new Error("Unsafe harness root")
+  const dir = join(root, "data")
+  try {
+    mkdirSync(dir, { mode: 0o700 })
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
+  }
   if (!check(dir, true)) throw new Error("Missing harness directory")
-  const path = join(dir, "harness.db")
-  if (!check(path)) {
+  return join(dir, "harness.db")
+}
+
+export function databaseExists(path: string) {
+  const dir = dirname(path)
+  if (!check(dir, true) || realpathSync(dir) !== dir) throw new Error("Unsafe harness directory")
+  let exists = check(path)
+  for (const suffix of ["-journal", "-shm", "-wal"]) {
+    if (check(path + suffix) && !exists) {
+      // Another writer may have initialized the database since the first stat.
+      exists = check(path)
+      if (!exists) throw new Error("Orphan harness sidecar")
+    }
+  }
+  return exists
+}
+
+function filename() {
+  const path = databasePath()
+  if (!databaseExists(path)) {
     try {
       closeSync(openSync(path, "wx", 0o600))
     } catch (error) {
       if ((error as NodeJS.ErrnoException).code !== "EEXIST" || !check(path)) throw error
     }
   }
-  for (const suffix of ["-journal", "-shm", "-wal"]) check(path + suffix)
   return path
 }
+
+export const schema = `
+  CREATE TABLE IF NOT EXISTS samples (
+    scope TEXT NOT NULL, event TEXT NOT NULL, created INTEGER NOT NULL,
+    kind TEXT NOT NULL, status TEXT NOT NULL, label TEXT NOT NULL,
+    ms INTEGER, first INTEGER, PRIMARY KEY (scope, event)
+  ) WITHOUT ROWID;
+  CREATE TRIGGER IF NOT EXISTS prune_samples AFTER INSERT ON samples BEGIN
+    DELETE FROM samples WHERE scope = NEW.scope AND event IN (
+      SELECT event FROM samples WHERE scope = NEW.scope
+      ORDER BY created DESC, event DESC LIMIT -1 OFFSET 128
+    );
+  END;
+`
 
 function connect() {
   const path = filename()
@@ -48,17 +87,7 @@ function connect() {
       PRAGMA trusted_schema = OFF;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
-      CREATE TABLE IF NOT EXISTS samples (
-        scope TEXT NOT NULL, event TEXT NOT NULL, created INTEGER NOT NULL,
-        kind TEXT NOT NULL, status TEXT NOT NULL, label TEXT NOT NULL,
-        ms INTEGER, first INTEGER, PRIMARY KEY (scope, event)
-      ) WITHOUT ROWID;
-      CREATE TRIGGER IF NOT EXISTS prune_samples AFTER INSERT ON samples BEGIN
-        DELETE FROM samples WHERE scope = NEW.scope AND event IN (
-          SELECT event FROM samples WHERE scope = NEW.scope
-          ORDER BY created DESC, event DESC LIMIT -1 OFFSET 128
-        );
-      END;
+      ${schema}
     `)
     // Enrichment and pruning happen in the writer's single SQLite transaction.
     const put = db.prepare(`

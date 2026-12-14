@@ -1,31 +1,37 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
 import { once } from "node:events"
-import { chmodSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { afterEach, beforeEach, test } from "node:test"
+import { beforeEach, test } from "node:test"
 import { setImmediate } from "node:timers/promises"
 import { promisify } from "node:util"
 import { OpenCode } from "@opencode/client"
 import { Host } from "@opencode/plugin/host"
+import { createPluginSources } from "@opencode/plugin/source"
+import { clone } from "./fixture.mjs"
 
-const paths = Host.resolve({ directory: process.cwd() })
-const { default: server } = await Host.load(paths.server)
-const { default: tui } = await Host.load(paths.tui)
-const { Stats } = await Host.load(paths.rpc)
 const location = { directory: "/private/project", project: { id: "private-project", canonical: "/private/project" } }
 const model = { providerID: "openai", id: "gpt-5" }
 let seq = 0
-let temp, dir, file
+let temp, root, dir, file, server, tui, Stats
 
-beforeEach(() => {
-  temp = mkdtempSync(join(process.cwd(), ".fixtures-db-"))
-  process.env.XDG_DATA_HOME = temp
-  dir = join(temp, "opencode-harness")
+beforeEach(async t => {
+  const copy = clone()
+  t.after(copy.cleanup)
+  temp = copy.temp
+  root = copy.root
+  process.env.XDG_DATA_HOME = join(temp, "xdg")
+  dir = join(root, "data")
   file = join(dir, "harness.db")
+  const paths = Host.resolve({ directory: root })
+  const sources = createPluginSources(async () => {})
+  t.after(() => sources.dispose())
+  server = (await sources.read(paths.server)).module.default
+  tui = (await Host.load(paths.tui)).default
+  Stats = (await Host.load(paths.rpc)).Stats
 })
-afterEach(() => rmSync(temp, { recursive: true, force: true }))
 
 function rows() {
   const db = new DatabaseSync(file, { readOnly: true })
@@ -162,7 +168,7 @@ test("independent writer processes atomically retain the latest 128 per scope", 
       db.append(i, String(i), { kind: "execution", status: "ended", label: "", ms: null, first: null })
     db.close()
   `
-  await Promise.all(["0", "1"].map(i => promisify(execFile)(process.execPath, ["--input-type=module", "-e", worker, i])))
+  await Promise.all(["0", "1"].map(i => promisify(execFile)(process.execPath, ["--input-type=module", "-e", worker, i], { cwd: root })))
   const stored = rows()
   assert.equal(stored.length, 129)
   assert.equal(Math.min(...stored.filter(row => row.scope === "other").map(row => row.created)), 32)
@@ -206,16 +212,32 @@ test("no payload reads or sensitive values in SQLite, keys or report; restrictiv
   assert.ok(!subscribed.some(type => /text|reasoning|prompt|input\.delta/.test(type)))
 })
 
-test("empty XDG_DATA_HOME uses a private HOME fallback", async () => {
-  const script = `import("./dist/database.js").then(({ history }) => {
-    const db = history("fixture")
-    db.read()
-    db.close()
-  })`
-  await promisify(execFile)(process.execPath, ["-e", script], {
-    env: { HOME: temp, XDG_DATA_HOME: "", TMPDIR: temp },
+test("the SDK loads the same clone DB from a deep sibling, not cwd, HOME or XDG", async () => {
+  await fixture([event("execution.failed", 1)])
+  const sibling = join(temp, "sibling/packages/deep")
+  mkdirSync(sibling, { recursive: true })
+  const script = `
+    const { Host } = await import("@opencode/plugin/host")
+    const { createPluginSources } = await import("@opencode/plugin/source")
+    const sources = createPluginSources(async () => {})
+    const paths = Host.resolve({ directory: process.argv[1] })
+    const server = (await sources.read(paths.server)).module.default
+    let summary
+    const close = await server.setup({
+      location: ${JSON.stringify(location)},
+      rpc: { async register(_, handlers) { summary = handlers.summary } },
+      event: { async *subscribe() {} },
+    })
+    console.log(await summary({}))
+    await close()
+    sources.dispose()
+  `
+  const { stdout } = await promisify(execFile)(process.execPath, ["-e", script, root], {
+    cwd: sibling, env: { HOME: temp, XDG_DATA_HOME: "", TMPDIR: temp },
   })
-  assert.equal(statSync(join(temp, ".local/share/opencode-harness/harness.db")).mode & 0o777, 0o600)
+  assert.match(stdout, /실행 종료 1건 · 실패 1/)
+  for (const path of [join(temp, ".local"), process.env.XDG_DATA_HOME, join(sibling, "data")])
+    assert.ok(!existsSync(path))
 })
 
 test("overlapping readers preserve first-token milliseconds and combine partial tool observations", async () => {
@@ -278,4 +300,88 @@ test("unsafe storage permissions, symlinks and corrupt databases fail closed wit
   chmodSync(dir, 0o700)
   writeFileSync(file, "private invalid database", { mode: 0o600 })
   await failure()
+})
+
+test("directory, DB and sidecar redirects are refused even for otherwise private files", async () => {
+  const outside = join(temp, "outside")
+  mkdirSync(outside, { mode: 0o700 })
+  symlinkSync(outside, dir)
+  const fails = async () => assert.match((await fixture([event("execution.failed", 1)])).text, /저장된 통계를 읽지 못했습니다/)
+  await fails()
+  assert.ok(!existsSync(join(outside, "harness.db")))
+  rmSync(dir)
+  mkdirSync(dir, { mode: 0o700 })
+  const target = join(outside, "target")
+  writeFileSync(target, "untouched", { mode: 0o600 })
+  for (const suffix of ["", "-shm", "-wal", "-journal"]) {
+    for (const link of [symlinkSync, linkSync]) {
+      link(target, file + suffix)
+      await fails()
+      rmSync(file + suffix)
+    }
+    writeFileSync(file + suffix, "", { mode: 0o644 })
+    chmodSync(file + suffix, 0o644)
+    await fails()
+    rmSync(file + suffix)
+  }
+  assert.equal(readFileSync(target, "utf8"), "untouched")
+  assert.ok(!existsSync(process.env.XDG_DATA_HOME))
+})
+
+const migrate = () => promisify(execFile)(process.execPath, ["scripts/migrate-h2.mjs"], { cwd: root })
+
+test("the whole local data tree and SQLite sidecars are excluded from Git", () => {
+  const rules = readFileSync(".gitignore", "utf8").split(/\r?\n/)
+  for (const rule of ["/data/", "*.db", "*.db-*"]) assert.ok(rules.includes(rule))
+})
+
+async function legacy() {
+  // H2 and H3 use the same schema. Move only our closed fixture file.
+  await fixture([event("execution.succeeded", 1)])
+  const old = join(process.env.XDG_DATA_HOME, "opencode-harness")
+  mkdirSync(old, { recursive: true, mode: 0o700 })
+  const path = join(old, "harness.db")
+  renameSync(file, path)
+  return path
+}
+
+test("opt-in H2 snapshot includes committed WAL only; no overwrite, reset never re-imports", async () => {
+  const path = await legacy()
+  const old = new DatabaseSync(path)
+  try {
+    old.exec("PRAGMA journal_mode=WAL; PRAGMA wal_autocheckpoint=0; UPDATE samples SET status='failed'")
+    assert.ok(statSync(path + "-wal").size > 0)
+    old.exec("BEGIN IMMEDIATE; UPDATE samples SET status='interrupted'")
+    await migrate()
+    old.exec("ROLLBACK")
+    assert.equal(old.prepare("SELECT status FROM samples").get().status, "failed")
+  } finally {
+    old.close()
+  }
+  assert.equal(statSync(file).mode & 0o777, 0o600)
+  assert.match((await fixture([])).text, /실행 종료 1건 · 실패 1/)
+  const before = readFileSync(file)
+  await assert.rejects(migrate(), /No overwrite/)
+  assert.deepEqual(readFileSync(file), before)
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) rmSync(file + suffix, { force: true })
+  assert.match((await fixture([])).text, /최근 기록 0건/)
+  assert.ok(existsSync(path))
+})
+
+test("migration refuses orphan sidecars, invalid samples and linked sources without logging data", async () => {
+  const path = await legacy()
+  writeFileSync(file + "-wal", "", { mode: 0o600 })
+  await assert.rejects(migrate(), /No overwrite/)
+  rmSync(file + "-wal")
+  linkSync(path, join(temp, "other"))
+  await assert.rejects(migrate(), /No overwrite/)
+  rmSync(join(temp, "other"))
+  const old = new DatabaseSync(path)
+  old.exec("UPDATE samples SET label='private-string'")
+  old.close()
+  await assert.rejects(migrate(), error => {
+    assert.doesNotMatch(error.stdout + error.stderr, /private-string/)
+    return true
+  })
+  assert.ok(!existsSync(file))
 })

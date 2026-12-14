@@ -1,4 +1,5 @@
 {
+  "plugins": ["./opencode-harness"],
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "lead",
   "experimental": {

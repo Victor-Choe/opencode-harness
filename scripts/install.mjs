@@ -1,13 +1,9 @@
 import { spawnSync } from "node:child_process"
-import { createHash } from "node:crypto"
-import {
-  linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync,
-  renameSync, rmdirSync, unlinkSync, writeFileSync,
-} from "node:fs"
+import fs from "node:fs"
 import { homedir } from "node:os"
-import { basename, dirname, join, resolve } from "node:path"
+import { basename, dirname, join, relative, resolve, sep } from "node:path"
 
-// Never crawl a workspace, including .agent/plans, for installation inputs.
+// Never enumerate a workspace or move a whole .agent directory.
 export const managed = [
   ".agent/style.md", ".agent/protocol.md",
   ...["lead", "orchestrator", "qa", "reviewer", "scout", "worker", "worker-hard", "worker-lite"]
@@ -16,135 +12,199 @@ export const managed = [
 ]
 const directories = [".agent", ".agent/roles", ".agent/templates"]
 const config = "opencode.jsonc"
-// The reviewed, site-specific QA guide stays in place. Never ship its contents.
-const originalQA = "8e0bfb59a9370a9f29178c836450dc0f48094ca15df0aaea52f63650e4175a4d"
+const modules = ["index", "metrics", "report", "rpc", "tui", "database"]
+const outputs = modules.map(name => `dist/${name}.js`)
+const stat = path => fs.lstatSync(path, { throwIfNoEntry: false })
 
-function inspect(path, directory = false) {
-  const stat = lstatSync(path, { throwIfNoEntry: false })
-  if (stat && !(directory ? stat.isDirectory() : stat.isFile() && stat.nlink === 1))
-    throw new Error(`Unsafe path: ${path}`)
-  return stat
+function directory(path, optional = false) {
+  const info = stat(path)
+  if (!info && optional) return false
+  if (!info?.isDirectory() || info.uid !== process.getuid() || (info.mode & 0o022))
+    throw new Error(`Unsafe directory: ${path}`)
+  return true
 }
 
-function read(path) {
-  if (!inspect(path)) throw new Error(`Missing file: ${path}`)
-  return readFileSync(path, "utf8")
+function regular(path, optional = false) {
+  const info = stat(path)
+  if (!info && optional) return
+  if (!info?.isFile() || info.nlink !== 1) throw new Error(`Unsafe file: ${path}`)
+  return info
 }
 
-// Deliberately narrow: no arbitrary JSONC rewrites, merges or variable expansion.
-function settings(text) {
-  return text.split(/\r?\n/).filter(line => !/^\s*(?:\/\/.*)?$/.test(line)).join("\n")
+function location(root) {
+  const parent = dirname(root)
+  const home = homedir()
+  const excluded = ["/etc", join(home, ".config"), join(home, ".local/share"),
+    process.env.XDG_CONFIG_HOME, process.env.XDG_DATA_HOME, process.env.OPENCODE_CONFIG_DIR]
+  if (basename(root) !== "opencode-harness" || root !== fs.realpathSync(root)
+    || dirname(parent) === "/" || parent === home || home.startsWith(parent + sep)
+    || parent.split(sep).some(part => [".git", ".agent", ".opencode", "node_modules"].includes(part))
+    || excluded.some(base => base && (parent === resolve(base) || parent.startsWith(resolve(base) + sep))))
+    throw new Error("Unsafe installation location: use a dedicated workspace/opencode-harness clone")
+  directory(parent)
+  directory(root)
+  if (stat(join(parent, ".git"))) throw new Error("Expected a shared workspace, not a Git checkout")
+  for (const path of [join(parent, "opencode.json"), join(root, "opencode.json"), join(root, config)])
+    if (stat(path)) throw new Error(`Conflicting config: ${path}`)
+  return parent
+}
+
+function state(path) {
+  const info = stat(path)
+  if (!info) return
+  // readlink and rename operate on the directory entry, never on its referent.
+  const link = info.isSymbolicLink() ? fs.readlinkSync(path) : undefined
+  if (link === undefined) regular(path)
+  return { link, ino: info.ino, dev: info.dev, ctime: info.ctimeMs }
 }
 
 export function preflight(root) {
-  const parent = dirname(root)
-  const name = basename(root)
-  const global = resolve(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "opencode")
-  if (root !== realpathSync(root) || !/^[\p{L}\p{N}_. -]+$/u.test(name)
-    || [".agent", ".opencode", ".git", "node_modules"].includes(name)
-    || [dirname(parent), homedir(), global, "/etc/opencode"].includes(parent)
-    || [".opencode", ".git"].includes(basename(parent))) throw new Error("Unsafe installation location")
-  const bundle = join(root, "bundle")
-  inspect(bundle, true)
-  for (const dir of directories) {
-    inspect(join(bundle, dir), true)
-    inspect(join(parent, dir), true)
-  }
+  const parent = location(root)
+  const source = join(root, "config")
+  directory(source)
   const missing = []
-  for (const file of managed) {
-    const data = read(join(bundle, file))
-    const target = join(parent, file)
-    if (!inspect(target)) {
-      missing.push({ file, data })
-      continue
-    }
-    const existing = read(target).replaceAll("\r\n", "\n")
-    if (existing === data.replaceAll("\r\n", "\n")) continue
-    if (file === ".agent/roles/qa.md" && createHash("sha256").update(existing).digest("hex") === originalQA) continue
-    throw new Error(`Conflict: ${file}`)
+  for (const dir of directories) {
+    directory(join(source, dir))
+    if (!directory(join(parent, dir), true)) missing.push(dir)
   }
-  if (inspect(join(parent, "opencode.json"))) throw new Error("Conflict: opencode.json")
-  const template = read(join(bundle, `${config}.in`))
-  const references = new Set(Array.from(template.matchAll(/\{file:([^}]+)\}/g), match => match[1]))
+  const entries = [...managed, config].map(file => {
+    const path = join(parent, file)
+    const input = join(source, file === config ? "workspace.jsonc" : file)
+    regular(input)
+    const link = relative(dirname(path), input)
+    const before = state(path)
+    const action = !before ? "create" : before.link === link ? "unchanged" : "replace"
+    return { file, link, action, before }
+  })
+  const text = fs.readFileSync(join(source, "workspace.jsonc"), "utf8")
+  const references = new Set(Array.from(text.matchAll(/\{file:([^}]+)\}/g), match => match[1]))
   if (references.size !== managed.length || managed.some(file => !references.has(file))
-    || template.includes("{env:") || /"plugins"\s*:/.test(template) || !/^\{\r?\n/.test(template))
-    throw new Error("Unexpected configuration template or file references")
-  const target = join(parent, config)
-  const before = inspect(target) ? read(target) : undefined
-  const register = text => text.replace(/^\{(\r?\n)/m, (_, nl) => `{${nl}  "plugins": ["./${name}"],${nl}`)
-  let after = before
-  if (before === undefined || settings(before) === settings(template)) after = register(before ?? template)
-  if (settings(after) !== settings(register(template))) throw new Error(`Conflict: ${config}`)
-  return { parent, missing, before, after }
+    || text.includes("{env:") || text.match(/"plugins"\s*:/g)?.length !== 1
+    || !/"plugins"\s*:\s*\[\s*"\.\/opencode-harness"\s*\]/.test(text))
+    throw new Error("Unexpected workspace plugin or file references")
+  directory(join(root, "dist"), true)
+  for (const file of outputs) regular(join(root, file), true)
+  if (directory(join(root, "node_modules"), true))
+    regular(join(root, "node_modules/.package-lock.json"))
+  return { parent, missing, entries }
 }
 
-function build(root) {
-  for (const dir of ["node_modules", "dist"]) inspect(join(root, dir), true)
-  for (const file of ["index", "metrics", "report", "rpc", "tui", "database"]) inspect(join(root, "dist", `${file}.js`))
+// npm ci deletes its node_modules. Compile in a disposable copy, not in the
+// active plugin. Only swap npm's tree and the six generated files on success.
+function build(root, stage) {
+  directory(join(root, "src"))
+  fs.mkdirSync(join(stage, "src"))
+  for (const file of ["package.json", "package-lock.json", "tsconfig.json", ...modules.map(name => `src/${name}.ts`)]) {
+    regular(join(root, file))
+    fs.copyFileSync(join(root, file), join(stage, file))
+  }
   for (const [cmd, ...args] of [
-    ["npm", "ci", "--prefix", root, "--workspaces=false", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
+    ["npm", "ci", "--prefix", stage, "--workspaces=false", "--include=dev", "--ignore-scripts", "--no-audit", "--no-fund"],
     [process.execPath, "node_modules/typescript/bin/tsc", "--project", "tsconfig.json"],
   ]) {
-    const result = spawnSync(cmd, args, { cwd: root, stdio: "inherit" })
+    const result = spawnSync(cmd, args, { cwd: stage, stdio: "inherit" })
     if (result.status !== 0) throw new Error(`${cmd} failed before installation`)
+  }
+  for (const file of [...outputs, "node_modules/.package-lock.json"]) regular(join(stage, file))
+  return ["node_modules", ...outputs]
+}
+
+function ensure(path, undo) {
+  if (directory(path, true)) return
+  fs.mkdirSync(path, { mode: 0o700 })
+  undo.push(() => {
+    directory(dirname(path))
+    fs.rmdirSync(path)
+  })
+}
+
+function publish(root, stage, files, undo) {
+  if (!files) return
+  const previous = join(stage, "previous")
+  fs.mkdirSync(join(previous, "dist"), { recursive: true })
+  ensure(join(root, "dist"), undo)
+  for (const file of files) {
+    const path = join(root, file)
+    const saved = join(previous, file)
+    const built = join(stage, file)
+    if (stat(path)) {
+      fs.renameSync(path, saved)
+      undo.push(() => fs.renameSync(saved, path))
+    }
+    fs.renameSync(built, path)
+    undo.push(() => fs.renameSync(path, built))
   }
 }
 
-function describe(plan) {
-  console.log(`Target: ${plan.parent}`)
-  for (const { file } of plan.missing) console.log(`Create: ${file}`)
-  console.log(`${config}: ${plan.before === undefined ? "create" : plan.before === plan.after ? "unchanged" : "back up and register plugin"}`)
+function linkWorkspace({ parent, entries, missing }, undo) {
+  const changes = entries.filter(entry => entry.action !== "unchanged")
+  if (!changes.length) return
+  const backup = fs.mkdtempSync(join(parent, ".opencode-harness-"))
+  console.log(`Backup: ${backup}`)
+  const options = { mode: 0o600, flag: "wx" }
+  fs.writeFileSync(join(backup, ".gitignore"), "*\n", options)
+  fs.writeFileSync(join(backup, "changes.json"),
+    JSON.stringify(changes.map(({ file, link, action }) => ({ file, link, action })), null, 2) + "\n", options)
+  for (const dir of directories) fs.mkdirSync(join(backup, dir), { mode: 0o700 })
+  for (const dir of missing) ensure(join(parent, dir), undo)
+  function guard(file) {
+    directory(parent)
+    directory(backup)
+    for (const dir of directories) {
+      if (!file.startsWith(dir + sep)) continue
+      directory(join(parent, dir))
+      directory(join(backup, dir))
+    }
+  }
+  // Publish the config last. Move the original inode (including dangling
+  // symlinks) to private storage before creating each exclusive new entry.
+  for (const { file, before, link } of changes) {
+    guard(file)
+    const path = join(parent, file)
+    if (JSON.stringify(state(path)) !== JSON.stringify(before)) throw new Error(`Changed: ${file}`)
+    if (before) {
+      const saved = join(backup, `${file}.before`)
+      fs.renameSync(path, saved)
+      undo.push(() => {
+        guard(file)
+        fs.linkSync(saved, path)
+        fs.unlinkSync(saved)
+      })
+    }
+    fs.symlinkSync(link, path)
+    undo.push(() => {
+      guard(file)
+      if (fs.readlinkSync(path) !== link) throw new Error(`Changed: ${file}`)
+      fs.unlinkSync(path)
+    })
+  }
+  return backup
 }
-
-const exclusive = { flag: "wx", mode: 0o600 }
 
 export function install(root, compile = build) {
   const initial = preflight(root)
-  compile(root)
-  const plan = preflight(root)
-  if (JSON.stringify(initial) !== JSON.stringify(plan)) throw new Error("Workspace changed during build")
-  const { parent, missing, before, after } = plan
-  for (const dir of directories) {
-    const path = join(parent, dir)
-    if (!inspect(path, true)) mkdirSync(path, { mode: 0o700 })
-  }
-  for (const { file, data } of missing) {
-    for (const dir of directories) inspect(join(parent, dir), true)
-    writeFileSync(join(parent, file), data, exclusive)
-  }
-  if (before === after) return
-
-  // Publish the config last. Exclusive links never overwrite a concurrent edit.
-  const path = join(parent, config)
-  const stage = mkdtempSync(join(parent, ".opencode-harness-"))
-  const pending = join(stage, "config.new")
-  const backup = join(stage, `${config}.before`)
-  writeFileSync(join(stage, ".gitignore"), "*\n", exclusive)
-  writeFileSync(pending, after, exclusive)
-  let saved = false
+  const stage = fs.mkdtempSync(join(root, ".fixtures-build-"))
+  const undo = []
+  let clean = true
   try {
-    if (before !== undefined) {
-      if (read(path) !== before) throw new Error(`Changed: ${config}`)
-      renameSync(path, backup)
-      saved = true
-      console.log(`Backup: ${backup}`)
-      if (read(backup) !== before) throw new Error(`Changed: ${config}`)
-    }
-    linkSync(pending, path)
+    const files = compile(root, stage)
+    const plan = preflight(root)
+    if (JSON.stringify(initial) !== JSON.stringify(plan)) throw new Error("Workspace changed during build")
+    publish(root, stage, files, undo)
+    return linkWorkspace(plan, undo)
   } catch (error) {
-    if (saved && !lstatSync(path, { throwIfNoEntry: false })) {
-      linkSync(backup, path)
-      unlinkSync(backup)
+    for (const restore of undo.reverse()) {
+      try {
+        restore()
+      } catch (failure) {
+        clean = false
+        console.error(`Rollback incomplete: ${failure.message}; retained ${stage}`)
+      }
     }
     throw error
   } finally {
-    unlinkSync(pending)
-    if (!inspect(backup)) {
-      unlinkSync(join(stage, ".gitignore"))
-      rmdirSync(stage)
-    }
+    if (clean) fs.rmSync(stage, { recursive: true, force: true })
   }
-  return saved ? backup : undefined
 }
 
 if (import.meta.main) {
@@ -153,7 +213,9 @@ if (import.meta.main) {
     const mode = process.argv[2]
     if (process.cwd() !== root || process.argv.length !== 3 || !["--check", "--apply"].includes(mode))
       throw new Error("From the clone root: node scripts/install.mjs --check | --apply")
-    describe(preflight(root))
+    const { parent, entries } = preflight(root)
+    console.log(`Target: ${parent}`)
+    for (const { file, link, action } of entries) console.log(`${file}: ${action} -> ${link}`)
     if (mode === "--apply") install(root)
   } catch (error) {
     console.error(error.message)

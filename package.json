@@ -10,9 +10,10 @@
     "./rpc": "./dist/rpc.js"
   },
   "scripts": {
+    "setup": "node scripts/install.mjs --apply",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "npm run build && node --test test/*.test.js"
+    "test": "node test/run.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "2.5.1"

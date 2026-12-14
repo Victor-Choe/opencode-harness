@@ -1,18 +1,23 @@
 // Run with Bun after building. No OpenCode service, credentials or real locations.
 import assert from "node:assert/strict"
-import { mkdtempSync, rmSync, statSync } from "node:fs"
+import { existsSync, mkdirSync, statSync } from "node:fs"
 import { join } from "node:path"
 import { Host } from "@opencode/plugin/host"
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { createPluginSources } from "@opencode/plugin/source"
+import { clone } from "./fixture.mjs"
 
 assert.ok(process.versions.bun)
-const temp = mkdtempSync(join(process.cwd(), ".fixtures-bun-"))
-process.env.XDG_DATA_HOME = temp
+const { temp, root, cleanup: remove } = clone()
+const cwd = process.cwd()
+process.env.XDG_DATA_HOME = join(temp, "xdg")
 const sources = createPluginSources(async () => {})
 try {
   ensurePluginRuntime()
-  const paths = Host.resolve({ directory: process.cwd() })
+  const sibling = join(temp, "sibling/packages/deep")
+  mkdirSync(sibling, { recursive: true })
+  process.chdir(sibling)
+  const paths = Host.resolve({ directory: root })
   const server = (await sources.read(paths.server)).module.default
   const tui = (await Host.load(paths.tui)).default
   const location = { directory: "/fixture", project: { id: "test", canonical: "/fixture" } }
@@ -44,7 +49,9 @@ try {
       assert.equal(command.slash.name, "harness-stats")
       await command.run()
       assert.match(result, /qa opencode-go\/deepseek-v4.1-flash · 1건\/실패 1 · 30ms/)
-      assert.equal(statSync(join(temp, "opencode-harness/harness.db")).mode & 0o777, 0o600)
+      for (const suffix of ["", "-wal", "-shm"])
+        assert.equal(statSync(join(root, `data/harness.db${suffix}`)).mode & 0o777, 0o600)
+      assert.ok(!existsSync(join(sibling, "data")) && !existsSync(process.env.XDG_DATA_HOME))
     } finally {
       await cleanup()
     }
@@ -52,5 +59,6 @@ try {
   console.log(`Bun ${Bun.version}: host loader, SQLite reopen and TUI RPC passed`)
 } finally {
   sources.dispose()
-  rmSync(temp, { recursive: true, force: true })
+  process.chdir(cwd)
+  remove()
 }
