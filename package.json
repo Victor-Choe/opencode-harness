@@ -1,0 +1,26 @@
+{
+  "name": "@victor-choe/opencode-harness",
+  "private": true,
+  "version": "0.1.0",
+  "repository": "https://github.com/Victor-Choe/opencode-harness.git",
+  "type": "module",
+  "exports": {
+    ".": "./dist/index.js",
+    "./tui": "./dist/tui.js",
+    "./rpc": "./dist/rpc.js"
+  },
+  "scripts": {
+    "build": "tsc",
+    "typecheck": "tsc --noEmit",
+    "test": "npm run build && node --test test/*.test.js"
+  },
+  "dependencies": {
+    "@opencode/plugin": "2.5.1"
+  },
+  "devDependencies": {
+    "@opencode/client": "2.5.1",
+    "@types/node": "^24.0.0",
+    "solid-js": "1.9.17",
+    "typescript": "~5.9.3"
+  }
+}
