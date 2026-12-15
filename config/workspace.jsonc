@@ -10,6 +10,10 @@
   // 모든 작업자 공통. 에이전트별 shell 전체 허용을 뒤에 추가하면 ask가 덮어써진다.
   // 일반 push는 매번 'Allow once'로 승인한다. git -C <repo> ... 형태도 포함한다.
   "permissions": [
+    { "action": "harness_outcome", "resource": "*", "effect": "deny" },
+    // 기본 ask를 차단으로 강화한다. 아래에서 read 전체를 다시 여는 역할도 이 순서를 유지한다.
+    { "action": "read", "resource": "*.env*", "effect": "deny" },
+    { "action": "read", "resource": "*.env.example", "effect": "allow" },
     { "action": "shell", "resource": "git push *", "effect": "ask" },
     { "action": "shell", "resource": "git -* push *", "effect": "ask" },
     { "action": "shell", "resource": "git reset *", "effect": "ask" },
@@ -46,8 +50,8 @@
   ],
 
   "agents": {
-    "explore": { "model": "opencode/muse-ember-1.1-free#low" },
-    "general": { "model": "opencode/muse-ember-1.1-free#medium" },
+    "explore": { "model": "opencode-go/deepseek-v4.1-flash#low" },
+    "general": { "model": "opencode-go/deepseek-v4.1-flash#high" },
     "compaction": { "model": "claude-agent/sonnet#medium" },
 
     // system은 이 설정 파일 기준으로 역할과 필요한 통신 양식만 조합한다.
@@ -58,6 +62,7 @@
       "model": "openai/gpt-6.3-astra#medium",
       "steps": 40,
       "permissions": [
+        { "action": "harness_outcome", "resource": "*", "effect": "allow" },
         { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "subagent", "resource": "scout", "effect": "allow" },
         { "action": "subagent", "resource": "worker-lite", "effect": "allow" },
@@ -82,6 +87,7 @@
       "steps": 60,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "harness_outcome", "resource": "*", "effect": "allow" },
         { "action": "read", "resource": "*", "effect": "allow" },
         { "action": "read", "resource": "*.env*", "effect": "deny" },
         { "action": "read", "resource": "*.env.example", "effect": "allow" },
@@ -101,7 +107,7 @@
     "scout": {
       "description": "Read-only discovery of code paths, reusable patterns, dependencies and relevant tests.",
       "mode": "subagent",
-      "model": "opencode/muse-ember-1.1-free#low",
+      "model": "opencode-go/deepseek-v4.1-flash#low",
       "steps": 30,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
@@ -124,6 +130,7 @@
       "steps": 30,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "harness_outcome", "resource": "*", "effect": "allow" },
         { "action": "read", "resource": "*", "effect": "allow" },
         { "action": "read", "resource": "*.env*", "effect": "deny" },
         { "action": "read", "resource": "*.env.example", "effect": "allow" },
@@ -152,6 +159,7 @@
       "steps": 30,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "harness_outcome", "resource": "*", "effect": "allow" },
         { "action": "read", "resource": "*", "effect": "allow" },
         { "action": "read", "resource": "*.env*", "effect": "deny" },
         { "action": "read", "resource": "*.env.example", "effect": "allow" },
@@ -166,12 +174,37 @@
     },
 
     "worker-lite": {
-      "description": "Bounded operations, builds, checks, logs, routine Git tasks and mechanical version edits.",
+      "description": "Fixed local checks, builds, log inspection, Git queries and plain VERSION/version.txt edits.",
       "mode": "subagent",
-      "model": "opencode/muse-ember-1.1-free#high",
+      "model": "opencode-go/deepseek-v4.1-flash#high",
       "steps": 30,
       "permissions": [
-        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "*", "resource": "*", "effect": "deny" },
+        { "action": "read", "resource": "*", "effect": "allow" },
+        { "action": "read", "resource": "*.env*", "effect": "deny" },
+        { "action": "read", "resource": "*.env.example", "effect": "allow" },
+        { "action": "glob", "resource": "*", "effect": "allow" },
+        // grep은 대상 경로 대신 검색식만 검사한다. 로그는 read로 확인한다.
+        { "action": "edit", "resource": "VERSION", "effect": "allow" },
+        { "action": "edit", "resource": "*/VERSION", "effect": "allow" },
+        { "action": "edit", "resource": "version.txt", "effect": "allow" },
+        { "action": "edit", "resource": "*/version.txt", "effect": "allow" },
+        { "action": "shell", "resource": "git status --short", "effect": "allow" },
+        { "action": "shell", "resource": "git diff --check", "effect": "allow" },
+        { "action": "shell", "resource": "git diff --no-ext-diff --no-textconv HEAD", "effect": "allow" },
+        { "action": "shell", "resource": "git log -20 --oneline", "effect": "allow" },
+        { "action": "shell", "resource": "node_modules/.bin/vitest run", "effect": "allow" },
+        { "action": "shell", "resource": "node_modules/.bin/jest --ci --runInBand", "effect": "allow" },
+        { "action": "shell", "resource": "node_modules/.bin/tsc --noEmit", "effect": "allow" },
+        { "action": "shell", "resource": ".venv/bin/pytest -q", "effect": "allow" },
+        { "action": "shell", "resource": ".venv/bin/ruff check .", "effect": "allow" },
+        { "action": "shell", "resource": "go test -mod=readonly ./...", "effect": "allow" },
+        { "action": "shell", "resource": "go build -mod=readonly -o /dev/null ./...", "effect": "allow" },
+        { "action": "shell", "resource": "npm test", "effect": "allow" },
+        { "action": "shell", "resource": "npm run typecheck", "effect": "allow" },
+        { "action": "shell", "resource": "npm run build", "effect": "allow" },
+        { "action": "shell", "resource": "pnpm run build", "effect": "allow" },
+        { "action": "shell", "resource": "yarn build", "effect": "allow" },
       ],
       "system": "{file:.agent/roles/worker.md}\n\n{file:.agent/roles/worker-lite.md}\n\n{file:.agent/style.md}\n\n{file:.agent/templates/task.md}\n\n{file:.agent/templates/result.md}",
     },

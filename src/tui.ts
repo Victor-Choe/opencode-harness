@@ -15,10 +15,20 @@ export default Plugin.define({
           const result = await ctx.client.rpc(Stats)
             .summary({ workspaceID }, { location: { directory } })
             .catch(() => undefined)
-          await ctx.ui.dialog.alert({
-            title: "Harness 실행 통계",
-            message: typeof result === "string" ? result : "통계를 불러오지 못했습니다.",
+          const title = "Harness 실행 통계"
+          const sections = typeof result === "string" ? result.split("\n\n") : ["통계를 불러오지 못했습니다."]
+          if (sections.length === 1) return ctx.ui.dialog.alert({ title, message: sections[0]! })
+          // Alerts do not scroll. Keep all groups accessible without extra RPCs.
+          const pages = sections.flatMap(section => {
+            const [heading, ...lines] = section.split("\n")
+            const count = Math.max(1, Math.ceil(lines.length / 12))
+            return Array.from({ length: count }, (_, i) => ({
+              title: `${heading}${count > 1 ? ` (${i + 1}/${count})` : ""}`,
+              message: lines.slice(i * 12, (i + 1) * 12).join("\n") || "기록 없음",
+            }))
           })
+          const page = await ctx.ui.dialog.select({ title, options: pages.map(value => ({ title: value.title, value })) })
+          if (page) await ctx.ui.dialog.alert(page)
         },
       }],
     }))

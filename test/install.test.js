@@ -73,6 +73,45 @@ function resolveConfig(start, parent) {
   return info
 }
 
+test("effective workspace permissions protect env reads and bound worker-lite operations", t => {
+  const { root, parent } = workspace(t)
+  install(root, noop)
+  const { permissions, agents } = resolveConfig(root, parent)
+  // V2 matches whole resources, including slashes; the last matching rule wins.
+  function matches(pattern, value) {
+    const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")
+    return new RegExp(`^${escaped}$`).test(value) || (pattern.endsWith(" *") && value === pattern.slice(0, -2))
+  }
+  function effect(id, action, resource) {
+    const rules = [...permissions, ...agents[id]?.permissions ?? []]
+    return rules.findLast(rule => matches(rule.action, action) && matches(rule.resource, resource))?.effect ?? "allow"
+  }
+  for (const id of ["build", "plan", ...Object.keys(agents)]) {
+    assert.equal(effect(id, "harness_outcome", "*"),
+      ["lead", "orchestrator", "qa", "reviewer"].includes(id) ? "allow" : "deny", id)
+    for (const path of [".env", ".env.local", "app/.env.production", "app/.env.example.bak", "test.env"])
+      assert.equal(effect(id, "read", path), "deny", `${id}: ${path}`)
+    for (const path of [".env.example", "app/.env.example", "app/main.ts"])
+      assert.equal(effect(id, "read", path), "allow", `${id}: ${path}`)
+  }
+  const lite = (action, value) => effect("worker-lite", action, value)
+  for (const file of ["VERSION", "pkg/version.txt"]) assert.equal(lite("edit", file), "allow")
+  for (const file of [".env", "src/main.ts", "package.json", "app/package.json", "preVERSION", "version.txt.bak"])
+    assert.equal(lite("edit", file), "deny")
+  for (const cmd of ["git status --short", "git log -20 --oneline", "npm test", "npm run build", ".venv/bin/pytest -q"])
+    assert.equal(lite("shell", cmd), "allow")
+  const documented = Array.from(read(join(parent, ".agent/roles/worker-lite.md")).matchAll(/`([^`]+)`/g), m => m[1])
+  assert.deepEqual(agents["worker-lite"].permissions.filter(p => p.action === "shell" && p.effect === "allow")
+    .map(p => p.resource).sort(), documented.sort())
+  for (const cmd of ["git push", "git reset --hard", "npm install", "npm test -- --update", "node script.js", "rm x", "sudo x"])
+    assert.equal(lite("shell", cmd), "deny")
+  for (const action of ["grep", "subagent", "external_directory", "webfetch", "any_mcp_tool"])
+    assert.equal(lite(action, "worker"), "deny")
+  assert.equal(effect("worker", "edit", "src/main.ts"), "allow")
+  assert.equal(effect("worker", "shell", "git push origin main"), "ask")
+  assert.equal(effect("lead", "edit", "src/main.ts"), "deny")
+})
+
 test("dry run is read-only; linked workspace survives relocation, including clone and config descendants", t => {
   const { root, parent } = workspace(t)
   assert.ok(!existsSync(config) && !existsSync(join("config", config)))

@@ -11,3 +11,5 @@ Choose the smallest relevant checks supported by the repository:
 - Go: `go test -mod=readonly ./...` or `go build -mod=readonly -o /dev/null ./...`.
 
 Return RESULT with workdir, commands, outcomes and relevant failing cases. Identify which tests actually exercise each criterion. Mark missing coverage, missing dependencies, blocked commands and empty test suites UNVERIFIED, never PASS. Separate observed failures from suspected causes.
+
+Before returning, for each supplied OUTCOME_TASK explicitly covered, call `harness_outcome` with that worker sessionID as `task_id`, the supplied `round` and `status`: `failed` for an observed failure, `verified` for full verification, otherwise `unverified`. Skip missing IDs. Never retry telemetry or let it delay RESULT.
