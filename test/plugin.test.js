@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { execFile } from "node:child_process"
+import { createHash } from "node:crypto"
 import { once } from "node:events"
 import { chmodSync, existsSync, linkSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
@@ -49,11 +50,30 @@ function event(type, created, data = {}) {
   }
 }
 
-async function fixture(events, { scope = location, stream = "open", check } = {}) {
+const session = (sessionID, parentID, at = 0) => event("created", at, { sessionID, parentID })
+const switchAgent = (sessionID, previous, agent, at) => event("agent.selected", at, { sessionID, previous, agent })
+const shortID = id => createHash("sha256").update(JSON.stringify([id])).digest("hex").slice(0, 10)
+
+function step(sessionID, agent, at, cost, variant = "medium", outcome = "ended") {
+  const msg = { sessionID, assistantMessageID: `private-${at}` }
+  return [
+    event("step.started", at, { ...msg, started: at, agent, model: { ...model, variant } }),
+    event(`step.${outcome}`, at + 1, {
+      ...msg, cost, tokens: { input: 10, output: 3, reasoning: 2, cache: { read: 4, write: 1 } },
+    }),
+  ]
+}
+
+async function fixture(events, { scope = location, stream = "open", check, record } = {}) {
   const consumed = Promise.withResolvers()
-  let summary, signal, subscribed
+  let summary, signal, subscribed, outcome
   const cleanup = await server.setup({
     location: scope,
+    tool: { async transform(fn) { fn({ add(tool) { outcome = tool } }) } },
+    permission: { async assert({ action, agent }) {
+      assert.equal(action, "harness_outcome")
+      assert.ok(["lead", "orchestrator", "reviewer", "qa"].includes(agent))
+    } },
     get storage() { throw new Error("Host storage must not be used") },
     rpc: { async register(definition, handlers) {
       assert.deepEqual(definition, Stats)
@@ -77,6 +97,13 @@ async function fixture(events, { scope = location, stream = "open", check } = {}
   try {
     await consumed.promise
     await setImmediate()
+    if (record) {
+      assert.equal(outcome.name, "harness_outcome")
+      await record(async (agent, sessionID, task_id, status, extra = {}) => {
+        const result = await outcome.execute({ task_id, status, ...extra }, { agent, sessionID, id: "call", messageID: "msg" })
+        return result.content === "Recorded."
+      })
+    }
     const text = await summary({ workspaceID: scope.workspaceID })
     await check?.(summary)
     return { text, subscribed }
@@ -143,6 +170,201 @@ test("interleaved steps and reused tool IDs measure only paired intervals, inclu
   assert.match(text, /shell · 1건\/실패 1 · 10ms/)
 })
 
+test("one tree includes nested sessions, independent siblings, billed failures and only explicit tier switches", async () => {
+  const events = [
+    session("root"), session("coordinator", "root"), session("task", "coordinator"),
+    session("direct", "coordinator"), session("parallel", "root"),
+    ...step("root", "lead", 1, 0.01), ...step("coordinator", "orchestrator", 3, 0.02),
+    ...step("task", "worker-lite", 5, 0), ...step("parallel", "worker", 7, 0.25),
+    ...step("direct", "worker-hard", 9, 0.5, "xhigh"),
+    switchAgent("task", "worker-lite", "worker", 11),
+    ...step("task", "worker", 12, 0.03, "medium", "failed"),
+    switchAgent("task", "worker", "worker-hard", 14), ...step("task", "worker-hard", 15, 0.04, "xhigh"),
+    switchAgent("parallel", "worker", "qa", 17),
+  ]
+  const { text } = await fixture(events)
+  assert.match(text, /트리 1개 \/ 세션 5개 \/ 단계 7건/)
+  assert.match(text, /합계 \$0\.85 · 토큰 140 \(캐시 28\/7\)/)
+  assert.match(text, /입력 70 · 출력 21 · 추론 14/)
+  assert.match(text, /lite → worker 1건 · worker → hard 1건/)
+  assert.match(text, /승급 세션 단계별 비용·토큰\nworker-lite · \$0 · 토큰 20 .*\nworker · \$0\.03 .*\nworker-hard · \$0\.04 /)
+  assert.match(text, /worker-hard · \$0\.54 · 토큰 40/)
+  assert.match(text, /openai\/gpt-5#medium · \$0\.31 · 토큰 100/)
+  assert.match(text, /openai\/gpt-5#xhigh · \$0\.54 · 토큰 40/)
+  assert.ok(text.includes(`${shortID("root")}/${shortID("task")} · $0.07 · 토큰 60`))
+  assert.ok(text.includes(`${shortID("root")} · $0.85 · 토큰 140`))
+  assert.equal((await fixture(events)).text, text)
+  assert.doesNotMatch((await fixture([], { scope: { ...location, workspaceID: "different" } })).text, /토큰 140/)
+})
+
+test("labels require role and lineage, deduplicate rounds and attribute quality to the first model", async () => {
+  const lead = "ses_private_lead", parent = "ses_private_coord", task = "ses_private_first"
+  const qa = "ses_private_qa", review = "ses_private_review"
+  const events = [
+    session(lead), session(parent, lead), session(task, parent), session(qa, parent), session(review, parent),
+    ...step(task, "worker-lite", 1, 0, "low"), switchAgent(task, "worker-lite", "worker-hard", 3),
+    ...step(task, "worker-hard", 4, 1, "xhigh"),
+    session("ses_private_second", lead), ...step("ses_private_second", "worker", 6, 0.5),
+    session("ses_private_third", lead), ...step("ses_private_third", "worker", 8, 0.4),
+    session("ses_private_open", lead), step("ses_private_open", "worker", 10, 0.2)[0],
+    session("ses_other"), session("ses_foreign", "ses_other"),
+  ]
+  const { text } = await fixture(events, { record: async mark => {
+    for (const role of ["worker", "worker-lite", "worker-hard", "build", "orchestrator", "qa", "reviewer"])
+      assert.equal(await mark(role, parent, task, "success"), false)
+    assert.equal(await mark("lead", "ses_other", task, "success"), false)
+    assert.equal(await mark("reviewer", "ses_foreign", task, "pass"), false)
+    assert.equal(await mark("lead", lead, task, "success", { note: "private-payload" }), false)
+    assert.equal(await mark("qa", qa, task, "failed"), true)
+    assert.equal(await mark("qa", qa, task, "verified", { round: 2 }), true)
+    assert.equal(await mark("reviewer", review, task, "changes_required"), true)
+    assert.equal(await mark("reviewer", review, task, "changes_required"), true)
+    assert.equal(await mark("reviewer", review, task, "pass"), false)
+    assert.equal(await mark("reviewer", review, task, "pass", { round: 2 }), true)
+    assert.equal(await mark("reviewer", review, task, "inconclusive", { round: 3 }), true)
+    assert.equal(await mark("orchestrator", parent, task, "rework"), true)
+    assert.equal(await mark("lead", lead, task, "success"), true)
+    assert.equal(await mark("lead", lead, task, "failed"), false)
+    assert.equal(await mark("lead", lead, "ses_private_second", "blocked"), true)
+    assert.equal(await mark("lead", lead, "ses_private_third", "failed"), true)
+  } })
+  assert.match(text, /라벨 수집률 75\.0% \(3\/4\) · 미판정 1 · 차단 1/)
+  assert.match(text, /성공률 50\.0% \(1\/2\) · 재작업률 33\.3% \(1\/3\)/)
+  assert.match(text, /리뷰 반려율 50\.0% \(1\/2\) · 판정 보류 1/)
+  assert.match(text, /QA 통과 1 · 실패 1 · 미검증 0/)
+  assert.match(text, /openai\/gpt-5#low · 수집 100\.0% \(1\/1\) · 성공 100\.0%/)
+  assert.match(text, /단계 건너뛰기 lite → hard 1건/)
+  assert.doesNotMatch(text, /worker-hard · 수집/)
+  assert.equal((await fixture([])).text, text)
+  assert.doesNotMatch(readFileSync(file, "latin1") + text, /private/)
+  const other = await fixture([], { scope: { ...location, workspaceID: "other" }, record: async mark => {
+    assert.equal(await mark("lead", lead, task, "success"), false)
+  } })
+  assert.doesNotMatch(other.text, /작업 품질/)
+})
+
+test("only explicit new-session promotions merge tasks, including across reload", async () => {
+  const lead = "ses_lead", first = "ses_lite", next = "ses_worker", last = "ses_hard"
+  const events = [
+    session(lead), session(first, lead), session(next, lead), session(last, lead),
+    ...step(first, "worker-lite", 1, 0), ...step(next, "worker", 3, 0.2), ...step(last, "worker-hard", 5, 0.4),
+    session("ses_outside", "ses_other"), ...step("ses_outside", "worker", 7, 0.1),
+  ]
+  const initial = await fixture(events)
+  assert.match(initial.text, /미판정 4/)
+  assert.match(initial.text, /lite → worker 0건 · worker → hard 0건/)
+  const { text } = await fixture([], { record: async mark => {
+    const link = next_session_id => mark("lead", lead, first, "escalated", { next_session_id })
+    assert.equal(await link("ses_outside"), false)
+    assert.equal(await link(first), false)
+    assert.equal(await link(next), true)
+    assert.equal(await link(next), true)
+    assert.equal(await link(last), true)
+    assert.equal(await mark("lead", lead, last, "success"), false)
+    assert.equal(await mark("lead", lead, first, "success"), true)
+  } })
+  assert.match(text, /최초 담당 기준 2건/)
+  assert.match(text, /lite → worker 1건 · worker → hard 1건/)
+  assert.match(text, /승급 세션 단계별 비용·토큰\nworker-lite · \$0 · 토큰 20 .*\nworker · \$0\.2 .*\nworker-hard · \$0\.4 /)
+  assert.match(text, /합계 \$0\.7 · 토큰 80/)
+  assert.equal((await fixture([])).text, text)
+})
+
+test("a locked outcome write is nonfatal, remains unknown and expires with its tree", async () => {
+  const child = "ses_child", lead = "ses_lead"
+  await fixture([session(lead), session(child, lead), ...step(child, "worker", 1, 0.2)])
+  const lock = new DatabaseSync(file)
+  try {
+    lock.exec("BEGIN IMMEDIATE")
+    const result = await fixture([], { record: async mark => {
+      assert.equal(await mark("lead", lead, child, "success"), false)
+    } })
+    assert.match(result.text, /일부 기록/)
+    assert.match(result.text, /미판정 1/)
+  } finally {
+    lock.close()
+  }
+  await fixture([], { record: async mark => assert.equal(await mark("lead", lead, child, "success"), true) })
+  const result = await fixture(Array.from({ length: 128 }, (_, i) => session(`root-${i}`, undefined, 100 + i)))
+  assert.doesNotMatch(result.text, /작업 품질/)
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    assert.equal(db.prepare("SELECT count(*) n FROM task_marks").get().n, 0)
+  } finally { db.close() }
+})
+
+test("missing creation, start or usage is visible; late ancestry and duplicate measurements enrich exactly once", async () => {
+  const [start, end] = step("orphan", "qa", 10, 0.00001234, "high")
+  const { text } = await fixture([end, event("step.failed", 15, { sessionID: "orphan", assistantMessageID: "unknown" })])
+  assert.match(text, /루트 생성 미관측 1개/)
+  assert.match(text, /토큰 미보고 1건 \/ 비용 미보고 1건/)
+  assert.match(text, /\? · \$0\.00001234\* · 토큰 20\*/)
+  const late = await fixture([
+    session("orphan", "middle"), session("middle", "root"), session("root"),
+    ...step("root", "lead", 2, 1), start, end, end,
+  ])
+  assert.doesNotMatch(late.text, /루트 생성 미관측/)
+  assert.match(late.text, /트리 1개 \/ 세션 2개 \/ 단계 3건/)
+  assert.match(late.text, /합계 \$1\.00001234\* · 토큰 40\*/)
+  assert.match(late.text, /openai\/gpt-5#high · \$0\.00001234 · 토큰 20/)
+})
+
+test("latency eviction cannot split usage, and pruning expires an entire inactive tree per scope", async () => {
+  const events = [session("old"), session("old-child", "old"), ...step("old-child", "worker", 1, 7),
+    session("long"), session("child", "long")]
+  for (let i = 0; i < 140; i++) events.push(...step("child", "worker-lite", 10 + i * 2, 0.01))
+  const { text } = await fixture(events)
+  assert.match(text, /최근 기록 128건/)
+  assert.match(text, /합계 \$8\.4 · 토큰 2820/)
+  const extra = []
+  for (let i = 0; i < 127; i++)
+    extra.push(session(`extra-${i}`, undefined, 400 + i * 2), ...step(`extra-${i}`, "worker", 400 + i * 2, 0))
+  const trimmed = await fixture(extra)
+  assert.match(trimmed.text, /트리 128개 \/ 세션 128개 \/ 단계 267건/)
+  assert.match(trimmed.text, /합계 \$1\.4 · 토큰 5340/)
+  assert.ok(!trimmed.text.includes(shortID("old-child")))
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    assert.equal(db.prepare("SELECT count(*) n FROM usage_events").get().n, 267)
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+  } finally {
+    db.close()
+  }
+})
+
+test("TUI can select the final page of a long session list with a single summary request", async () => {
+  const events = [session("root")]
+  for (let i = 0; i < 13; i++)
+    events.push(session(`child-${i}`, "root"), ...step(`child-${i}`, "worker", i * 2, i + 1))
+  const { text } = await fixture(events)
+  let command, page, requests = 0
+  tui.setup({
+    client: { rpc: () => ({ async summary() { requests++; return text } }) },
+    location: { directory: location.directory },
+    keymap: { layer(factory) { command = factory().commands[0] } },
+    ui: { dialog: {
+      async select({ options }) { return options.find(item => /^세션별.*\(2\/2\)$/.test(item.title)).value },
+      async alert(options) { page = options },
+    } },
+  })
+  await command.run()
+  assert.equal(requests, 1)
+  assert.match(page.title, /세션별/)
+  assert.equal(page.message.split("\n").length, 1)
+  assert.ok(page.message.includes(`${shortID("root")}/${shortID("child-0")} · $1 · 토큰 20`))
+})
+
+test("an existing samples-only database upgrades in place without fabricating past usage", async () => {
+  await fixture([event("execution.failed", 1)])
+  const db = new DatabaseSync(file)
+  db.exec("DROP TABLE task_marks; DROP TABLE task_owners; DROP TABLE usage_events; DROP TABLE usage_sessions")
+  db.close()
+  assert.match((await fixture([])).text, /실행 종료 1건 · 실패 1/)
+  const { text } = await fixture([session("new"), ...step("new", "worker", 2, 0.1)])
+  assert.match(text, /실행 종료 1건 · 실패 1/)
+  assert.match(text, /합계 \$0\.1 · 토큰 20/)
+})
+
 test("missing and foreign events are ignored; reopening preserves only matching scope", async t => {
   const close = t.mock.method(DatabaseSync.prototype, "close")
   const other = { ...location, workspaceID: "other" }
@@ -189,7 +411,8 @@ test("no payload reads or sensitive values in SQLite, keys or report; restrictiv
   const msg = { assistantMessageID: "private-message" }
   const tool = { ...msg, id: "private-tool" }
   const events = [
-    event("step.started", 10, { ...msg, started: 1, agent: secret, model: { id: secret, providerID: secret } }),
+    session("private-session", "private-parent"),
+    event("step.started", 10, { ...msg, started: 1, agent: secret, model: { id: secret, providerID: secret, variant: secret } }),
     event("tool.input.started", 11, { ...tool, name: secret }),
     event("tool.called", 12, tool),
     event("tool.failed", 13, tool),
@@ -197,7 +420,7 @@ test("no payload reads or sensitive values in SQLite, keys or report; restrictiv
     event("execution.failed", 15),
   ]
   for (const item of events) {
-    for (const key of ["input", "content", "error", "native", "metadata", "files", "rawFinish"]) {
+    for (const key of ["input", "content", "error", "native", "metadata", "files", "rawFinish", "title", "slug", "output", "text"]) {
       Object.defineProperty(item.data, key, { get() { throw new Error(secret) } })
     }
   }
@@ -225,6 +448,7 @@ test("the SDK loads the same clone DB from a deep sibling, not cwd, HOME or XDG"
     let summary
     const close = await server.setup({
       location: ${JSON.stringify(location)},
+      tool: { async transform() {} },
       rpc: { async register(_, handlers) { summary = handlers.summary } },
       event: { async *subscribe() {} },
     })

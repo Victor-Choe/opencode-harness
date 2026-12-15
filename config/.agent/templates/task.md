@@ -5,6 +5,7 @@
 - KNOWN_FACTS?: <confirmed observations, exact errors or prior findings>
 - WRITE_SCOPE: <exclusive writable paths or NONE>
 - READ_ONLY?: <protected paths>
+- OUTCOME_TASK?: <for QA only: original worker sessionID(s) and ROUND per task>
 - CONSTRAINTS?: <decisions, dependencies or other limits>
 - ALLOWED_ACTIONS?: <explicitly authorized side effects>
 - ACCEPTANCE:

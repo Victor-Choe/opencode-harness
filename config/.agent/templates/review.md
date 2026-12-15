@@ -4,6 +4,7 @@
 - BASELINE: <starting state and pre-existing edits; scoped diff if needed>
 - ACCEPTANCE: <original AC ids and requirements or review-only criteria>
 - EVIDENCE: <checks, outcomes and gaps, or unavailable>
+- OUTCOME_TASK?: <original worker sessionID(s) and ROUND per task, if applicable>
 - FOCUS?: <specific risks or prior findings to recheck>
 
 Reply `REVIEW_RESULT <same id>`:

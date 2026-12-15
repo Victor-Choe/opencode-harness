@@ -3,8 +3,10 @@ import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { DatabaseSync } from "node:sqlite"
-import { hash, type Sample } from "./metrics.js"
+import { hash, type Observation, type Sample } from "./metrics.js"
 import { isSample } from "./report.js"
+import { usageHistory, usageSchema } from "./usage.js"
+import { outcomeHistory, outcomeSchema, type Outcome } from "./outcomes.js"
 
 const load = createRequire(import.meta.url)
 // The SDK may add a reload query to the module URL. Neither the host's
@@ -72,6 +74,8 @@ export const schema = `
       ORDER BY created DESC, event DESC LIMIT -1 OFFSET 128
     );
   END;
+  ${usageSchema}
+  ${outcomeSchema}
 `
 
 function connect() {
@@ -85,6 +89,7 @@ function connect() {
     db.exec(`
       PRAGMA busy_timeout = 100;
       PRAGMA trusted_schema = OFF;
+      PRAGMA foreign_keys = ON;
       PRAGMA journal_mode = WAL;
       PRAGMA synchronous = NORMAL;
       ${schema}
@@ -102,7 +107,7 @@ function connect() {
       SELECT kind, status, label, ms, first FROM samples
       WHERE scope = ? ORDER BY created DESC, event DESC LIMIT 128
     `)
-    return { db, put, select }
+    return { db, put, select, usage: usageHistory(db), outcomes: outcomeHistory(db) }
   } catch (error) {
     db.close()
     throw error
@@ -125,9 +130,31 @@ export function history(scope: string) {
     }
   }
   return {
-    append(created: number, id: string, row: Sample) {
-      use(({ put }) => put.run(scope, hash(id), created, row.kind, row.status, row.label, row.ms, row.first))
+    append(created: number, id: string, row?: Sample, observation?: Observation) {
+      const event = hash(id)
+      use(({ db, put, usage, outcomes }) => {
+        if (observation) db.exec("BEGIN IMMEDIATE")
+        if (row) put.run(scope, event, created, row.kind, row.status, row.label, row.ms, row.first)
+        if (observation) {
+          usage.append(scope, created, event, observation)
+          if (observation.kind === "owner") outcomes.observe(scope, created, observation)
+          db.exec("COMMIT")
+        }
+        // On failure use() closes the connection, rolling back the entire event.
+      })
     },
+    record(mark: Outcome) {
+      return use(({ db, usage, outcomes }) => {
+        db.exec("BEGIN IMMEDIATE")
+        const accepted = outcomes.record(scope, mark, (session, to) => {
+          usage.append(scope, Date.now(), hash("handoff", session), { kind: "promotion", session, to })
+        })
+        db.exec("COMMIT")
+        return accepted
+      })
+    },
+    tasks: () => use(({ outcomes }) => outcomes.read(scope)),
+    usage: () => use(({ usage }) => usage.read(scope)),
     read() {
       return use(({ select }) => {
         const values: unknown[] = select.all(scope)

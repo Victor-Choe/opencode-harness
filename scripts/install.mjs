@@ -12,7 +12,7 @@ export const managed = [
 ]
 const directories = [".agent", ".agent/roles", ".agent/templates"]
 const config = "opencode.jsonc"
-const modules = ["index", "metrics", "report", "rpc", "tui", "database"]
+const modules = ["index", "metrics", "report", "rpc", "tui", "database", "usage", "outcomes"]
 const outputs = modules.map(name => `dist/${name}.js`)
 const stat = path => fs.lstatSync(path, { throwIfNoEntry: false })
 
@@ -90,7 +90,7 @@ export function preflight(root) {
 }
 
 // npm ci deletes its node_modules. Compile in a disposable copy, not in the
-// active plugin. Only swap npm's tree and the six generated files on success.
+// active plugin. Only swap npm's tree and the generated files on success.
 function build(root, stage) {
   directory(join(root, "src"))
   fs.mkdirSync(join(stage, "src"))
