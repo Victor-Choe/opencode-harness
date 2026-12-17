@@ -10,8 +10,9 @@ import { setImmediate } from "node:timers/promises"
 import { promisify } from "node:util"
 import { OpenCode } from "@opencode/client"
 import { Host } from "@opencode/plugin/host"
+import { Error as ToolError } from "@opencode/plugin/promise/tool"
 import { createPluginSources } from "@opencode/plugin/source"
-import { clone } from "./fixture.mjs"
+import { agents, clone, registry } from "./fixture.mjs"
 
 const location = { directory: "/private/project", project: { id: "private-project", canonical: "/private/project" } }
 const model = { providerID: "openai", id: "gpt-5" }
@@ -34,10 +35,10 @@ beforeEach(async t => {
   Stats = (await Host.load(paths.rpc)).Stats
 })
 
-function rows() {
+function rows(query = "SELECT * FROM samples") {
   const db = new DatabaseSync(file, { readOnly: true })
   try {
-    return db.prepare("SELECT * FROM samples").all()
+    return db.prepare(query).all()
   } finally {
     db.close()
   }
@@ -64,13 +65,21 @@ function step(sessionID, agent, at, cost, variant = "medium", outcome = "ended")
   ]
 }
 
-async function fixture(events, { scope = location, stream = "open", check, record } = {}) {
+async function fixture(events, { scope = location, stream = "open", check, record, agent, permission, host } = {}) {
   const consumed = Promise.withResolvers()
-  let summary, signal, subscribed, outcome
+  const { tools, hooks, tool, session } = registry()
+  let summary, signal, subscribed
+  async function mark(agent, sessionID, task_id, status, extra = {}) {
+    const outcome = tools.get("harness_outcome")
+    assert.equal(outcome.name, "harness_outcome")
+    const result = await outcome.execute({ task_id, status, ...extra }, { agent, sessionID, id: "call", messageID: "msg" })
+    return result.content === "Recorded."
+  }
   const cleanup = await server.setup({
     location: scope,
-    tool: { async transform(fn) { fn({ add(tool) { outcome = tool } }) } },
-    permission: { async assert({ action, agent }) {
+    agent,
+    tool, session: { ...session, ...host },
+    permission: permission ?? { async assert({ action, agent }) {
       assert.equal(action, "harness_outcome")
       assert.ok(["lead", "orchestrator", "reviewer", "qa"].includes(agent))
     } },
@@ -84,7 +93,7 @@ async function fixture(events, { scope = location, stream = "open", check, recor
       subscribed = options.types
       try {
         for (const item of events) {
-          if (typeof item === "function") await item()
+          if (typeof item === "function") await item(mark)
           else if (subscribed.includes(item.type)) yield item
         }
       } finally {
@@ -97,21 +106,144 @@ async function fixture(events, { scope = location, stream = "open", check, recor
   try {
     await consumed.promise
     await setImmediate()
-    if (record) {
-      assert.equal(outcome.name, "harness_outcome")
-      await record(async (agent, sessionID, task_id, status, extra = {}) => {
-        const result = await outcome.execute({ task_id, status, ...extra }, { agent, sessionID, id: "call", messageID: "msg" })
-        return result.content === "Recorded."
-      })
-    }
+    await record?.(mark)
     const text = await summary({ workspaceID: scope.workspaceID })
-    await check?.(summary)
+    await check?.(summary, tools, hooks)
     return { text, subscribed }
   } finally {
     await cleanup()
     assert.ok(signal.aborted)
   }
 }
+
+test("registered tools use the clone parent, respect denials and keep public metric labels", async () => {
+  const plan = "test.md", plans = join(temp, ".agent/plans")
+  mkdirSync(plans, { recursive: true })
+  writeFileSync(join(plans, plan), "# Test\n")
+  const ctx = { sessionID: "session", agent: "orchestrator", messageID: "msg", id: "call" }
+  const requests = []
+  const permission = { async assert(request) {
+    requests.push([request.agent, request.action, ...request.resources])
+    if (request.agent === "worker") throw new Error("Denied")
+  } }
+  const names = ["harness_checkpoint", "harness_worktree"]
+  const { text } = await fixture(names.flatMap((name, i) => {
+    const call = { assistantMessageID: "msg", id: name }
+    return [event("tool.input.started", i * 3, { ...call, name }), event("tool.called", i * 3 + 1, call),
+      event("tool.success", i * 3 + 2, call)]
+  }), { permission, check: async (_, tools) => {
+    assert.deepEqual([...tools.keys()].sort(), ["harness_checkpoint", "harness_outcome", "harness_worktree"])
+    for (const name of names) assert.deepEqual(tools.get(name).options, { codemode: false, permission: name })
+    const checkpoint = tools.get("harness_checkpoint")
+    const save = { action: "save", plan, rev: 0, task: "task", next: "next" }
+    const worker = { ...ctx, agent: "worker" }
+    await assert.rejects(checkpoint.execute(save, worker), /Denied/)
+    await assert.rejects(tools.get("harness_worktree").execute({ action: "list", repo: "app" }, worker), /Denied/)
+    assert.equal(readFileSync(join(plans, plan), "utf8"), "# Test\n")
+    assert.equal(JSON.parse((await checkpoint.execute(save, ctx)).content).rev, 1)
+    assert.deepEqual(requests, [
+      ["worker", "harness_checkpoint", `save ${join(plans, plan)}`],
+      ["worker", "harness_worktree", `list ${join(temp, "app")}`],
+      ["orchestrator", "harness_checkpoint", `save ${join(plans, plan)}`],
+    ])
+  } })
+  for (const name of names) assert.ok(text.includes(`${name} ·`))
+})
+
+test("registered hooks deliver guard alerts to direct results and errors and reset on lead prompts", async () => {
+  await fixture([], { check: async (_, tools, hooks) => {
+    const call = { sessionID: "session", agent: "lead", messageID: "msg", codemode: false }
+    async function fail(error) {
+      const start = { ...call, id: `call-${++seq}`, tool: error ? "read" : "shell",
+        input: error ? { path: "missing" } : { command: "test" } }
+      await hooks.get("execute.before")(start)
+      const end = error ? { ...start, status: "error", error: new ToolError({ message: "missing" }) }
+        : { ...start, status: "completed", result: { content: "failed", metadata: { status: "completed", exit: 2 } } }
+      await hooks.get("execute.after")(end)
+      return error ? end.error.message : end.result.content
+    }
+    for (const error of [false, true]) {
+      const original = error ? "missing" : "failed"
+      assert.equal(await fail(error), original)
+      assert.match(await fail(error), /GUARD: Repeated failure/)
+      const stop = await fail(error)
+      assert.match(stop, /GUARD: Stop this approach.*Tell the user.*evidence/)
+      assert.doesNotMatch(stop, /RESULT|parent/)
+      await hooks.get("prompt")({ sessionID: call.sessionID })
+      assert.equal(await fail(error), original)
+    }
+    call.agent = "worker"
+    await fail(true)
+    await fail(true)
+    const stop = await fail(true)
+    assert.match(stop, /Return RESULT.*GUARD: repeated failure/)
+    assert.doesNotMatch(stop, /Tell the user/)
+  } })
+})
+
+function delegation(agent, sessionID, caller = "lead") {
+  return { tool: "subagent", agent: caller, sessionID: "ses_parent", messageID: "msg", codemode: false,
+    id: `call-${++seq}`, input: Object.freeze({ agent, prompt: "TASK A", sessionID, description: "test" }) }
+}
+
+test("only current, definite cross-class subagent switches are refused; promotions and failed reads pass", async () => {
+  let agent = "worker-lite", reads = 0
+  const host = { async get({ sessionID }) {
+    reads++
+    if (sessionID === "ses_absent") throw new Error("private failure")
+    return { id: sessionID, parentID: sessionID === "ses_unrelated" ? "ses_other" : "ses_parent", agent,
+      time: { busy: 42 } }
+  } }
+  for (const caller of ["lead", "orchestrator"]) await fixture([], { host, check: async (_, tools, hooks) => {
+    const before = hooks.get("execute.before")
+    const resume = async (to, id = "ses_child") => {
+      const start = reads
+      try { await before(delegation(to, id, caller)) }
+      finally { assert.equal(reads - start, 1) }
+    }
+    const refuse = async to => assert.rejects(resume(to), e => e instanceof ToolError && /separate/.test(e.message))
+    agent = "worker-lite"
+    await resume("worker-hard")
+    await refuse("qa")
+    await refuse("reviewer")
+    agent = "reviewer"
+    await resume("reviewer")
+    await refuse("worker-lite")
+    await refuse("qa")
+    agent = "qa"
+    await refuse("reviewer")
+    await refuse("worker-hard")
+    await resume("worker", "ses_absent")
+    await resume("worker", "ses_unrelated")
+    agent = "scout"
+    await resume("worker")
+    agent = undefined
+    await resume("worker")
+    const start = reads
+    await before(delegation("worker", "ses_child", "qa"))
+    await before({ ...delegation("worker", "ses_child"), tool: "read" })
+    await before(delegation("scout", "ses_child", caller))
+    await before(delegation("worker", "", caller))
+    assert.equal(reads, start)
+  } })
+  await fixture([], { host: { hook: undefined }, check: async (_, tools, hooks) => {
+    await hooks.get("execute.before")(delegation("qa", "ses_child"))
+  } })
+})
+
+test("reload releases an in-flight delegation lookup even when the host ignores cancellation", async () => {
+  let pending, signal
+  const host = { get(_, options) {
+    signal = options.signal
+    return new Promise(() => {})
+  } }
+  await fixture([], { host, check: async (_, tools, hooks) => {
+    pending = hooks.get("execute.before")(delegation("qa", "ses_child"))
+    assert.equal(signal.aborted, false)
+  } })
+  assert.equal(signal.aborted, true)
+  await pending
+})
 
 test("the built TUI command makes only one location-scoped read RPC", async () => {
   assert.equal(server.id, "victor-choe-harness")
@@ -243,6 +375,117 @@ test("labels require role and lineage, deduplicate rounds and attribute quality 
   assert.doesNotMatch(other.text, /작업 품질/)
 })
 
+function labels(tools) {
+  const tool = tools.get("harness_outcome")
+  return async (agent, sessionID, task_id, status, messageID, extra = {}) => {
+    const result = await tool.execute({ task_id, status, ...extra }, { agent, sessionID, messageID, id: `call-${++seq}` })
+    return result.content
+  }
+}
+
+test("automatic rounds use the original task, kind and actor message across subscribers and reload", async () => {
+  const lead = "ses_lead", qa = "ses_qa", review = "ses_reviewer", a = "ses_a", b = "ses_b"
+  const events = [session(lead), session(qa, lead), session(review, lead),
+    session(a, lead), ...step(a, "worker", 1, 0), session(b, lead), ...step(b, "worker-hard", 3, 0)]
+  await fixture(events, { check: async (_, tools) => {
+    const { description, input } = tools.get("harness_outcome")
+    assert.match(description, /Omitted rounds are assigned/)
+    assert.deepEqual(input.required, ["task_id", "status"])
+    const label = labels(tools)
+    assert.equal(await label("reviewer", review, a, "inconclusive", "old", { round: 3 }), "Recorded.")
+    assert.equal(await label("qa", qa, a, "failed", "old", { round: 1 }), "Recorded.")
+  } })
+  // Simulate a pre-AUTO database; no runs can be inferred for old marks.
+  const old = new DatabaseSync(file)
+  try { old.exec("DROP TABLE task_runs") } finally { old.close() }
+  const reviewBoth = label => Promise.all([a, b].map(task =>
+    label("reviewer", review, task, "changes_required", "private-message")))
+  await fixture(events, { check: async (_, tools) => {
+    const label = labels(tools)
+    await fixture(events, { check: async (_, other) => {
+      const parallel = labels(other)
+      assert.deepEqual(await Promise.all([reviewBoth(label), reviewBoth(parallel)]),
+        [["Recorded.", "Recorded."], ["Recorded.", "Recorded."]])
+      const rework = (send, msg) => send("lead", lead, a, "rework", msg)
+      assert.deepEqual(await Promise.all([rework(label, "msg1"), rework(parallel, "msg1"), rework(parallel, "msg2")]),
+        ["Recorded.", "Recorded.", "Recorded."])
+    } })
+  } })
+  await fixture([], { check: async (_, tools) => {
+    const label = labels(tools)
+    assert.deepEqual(await reviewBoth(label), ["Recorded.", "Recorded."])
+    assert.equal(await label("reviewer", review, a, "pass", "private-message"), "Skipped: round already labeled.")
+    assert.equal(await label("reviewer", review, a, "pass", "resumed"), "Recorded.")
+    // A repeated verdict in a different message is a new round, not a retry heuristic.
+    assert.equal(await label("reviewer", review, a, "pass", "recheck"), "Recorded.")
+    assert.equal(await label("reviewer", review, a, "pass", "recheck"), "Recorded.")
+    assert.equal(await label("reviewer", review, a, "pass", "explicit", { round: 5 }), "Recorded.")
+    assert.equal(await label("qa", qa, a, "verified", "resumed"), "Recorded.")
+    assert.equal(await label("qa", qa, a, "verified", "resumed", { round: 5 }), "Recorded.")
+    assert.equal(await label("qa", qa, a, "verified", "another"), "Recorded.")
+    assert.equal(await label("qa", qa, b, "failed", "explicit", { round: 2 }), "Recorded.")
+    assert.equal(await label("qa", qa, b, "failed", "explicit"), "Recorded.")
+    assert.equal(await label("qa", qa, b, "verified", "later"), "Recorded.")
+    assert.equal(await label("qa", qa, a, "verified", undefined), "Skipped: missing message ID.")
+    assert.equal(await label("lead", lead, a, "success", "final", { round: 2 }), "Skipped: invalid input or role.")
+    assert.equal(await label("lead", lead, a, "escalated", "next", { round: 2, next_session_id: b }), "Skipped: invalid input or role.")
+    assert.equal(await label("lead", lead, a, "success", "final"), "Recorded.")
+    assert.equal(await label("lead", lead, a, "failed", "other"), "Skipped: round already labeled.")
+  } })
+  const marks = rows("SELECT * FROM task_marks ORDER BY round")
+  const rounds = (id, kind) => marks.filter(m => m.task.startsWith(shortID(id)) && m.kind === kind).map(m => m.round)
+  assert.deepEqual(rounds(a, "reviewer"), [3, 4, 5, 6])
+  assert.deepEqual(rounds(b, "reviewer"), [1])
+  assert.deepEqual(rounds(a, "qa"), [1, 2, 5, 6])
+  assert.deepEqual(rounds(b, "qa"), [2, 3])
+  assert.deepEqual(rounds(a, "rework"), [1, 2])
+  assert.deepEqual(rounds(a, "lead"), [1])
+  assert.doesNotMatch(readFileSync(file, "latin1"), /private-message|ses_lead|ses_qa|ses_reviewer/)
+  assert.ok(rows("SELECT run FROM task_runs").every(({ run }) => /^[a-f0-9]{64}$/.test(run)))
+  await fixture(Array.from({ length: 128 }, (_, i) => session(`root-${i}`, undefined, 100 + i)))
+  assert.deepEqual(rows("SELECT * FROM task_runs"), [])
+  assert.deepEqual(rows("PRAGMA foreign_key_check"), [])
+})
+
+test("an unavailable run write rolls back the mark and never asks for a retry", async () => {
+  const events = [session("ses_lead"), session("ses_a", "ses_lead"), ...step("ses_a", "worker", 1, 0)]
+  await fixture(events, { check: async (_, tools) => {
+    const db = new DatabaseSync(file)
+    try {
+      db.exec("CREATE TRIGGER fault BEFORE INSERT ON task_runs BEGIN SELECT RAISE(ABORT,'private-error'); END")
+      assert.equal(await labels(tools)("lead", "ses_lead", "ses_a", "rework", "msg"), "Skipped: unavailable.")
+      assert.deepEqual(rows("SELECT * FROM task_marks"), [])
+    } finally { db.close() }
+  } })
+})
+
+test("new delegations, labels and finals make no session lookups or extra announcements", async () => {
+  const lead = "ses_lead", a = "ses_first", next = "ses_promoted"
+  const events = [session(lead), session("ses_qa", lead), session("ses_review", lead),
+    session(a, lead), ...step(a, "worker", 1, 0), session(next, lead), ...step(next, "worker-hard", 3, 0),
+    session("ses_open", lead), ...step("ses_open", "worker", 5, 0)]
+  let reads = 0
+  const host = { async get() { reads++ }, async list() { reads++ } }
+  await fixture(events, { host, check: async (_, tools, hooks) => {
+    for (const agent of ["worker-lite", "worker", "worker-hard", "qa", "reviewer"]) {
+      const call = delegation(agent)
+      await hooks.get("execute.before")(call)
+      const end = { ...call, status: "completed", result: { content: "Started" } }
+      await hooks.get("execute.after")(end)
+      assert.equal(end.result.content, "Started")
+    }
+    const label = labels(tools)
+    assert.equal(await label("lead", lead, "ses_missing", "success", "msg"), "Skipped: unknown or non-original task.")
+    assert.equal(await label("lead", "ses_other", a, "success", "msg"), "Skipped: wrong parent.")
+    assert.equal(await label("lead", lead, a, "escalated", "msg", { next_session_id: next }), "Recorded.")
+    assert.equal(await label("lead", lead, a, "rework", "msg"), "Recorded.")
+    assert.equal(await label("qa", "ses_qa", a, "failed", "msg"), "Recorded.")
+    assert.equal(await label("reviewer", "ses_review", a, "pass", "msg"), "Recorded.")
+    assert.equal(await label("lead", lead, a, "success", "final"), "Recorded.")
+    assert.equal(reads, 0)
+  } })
+})
+
 test("only explicit new-session promotions merge tasks, including across reload", async () => {
   const lead = "ses_lead", first = "ses_lite", next = "ses_worker", last = "ses_hard"
   const events = [
@@ -268,6 +511,430 @@ test("only explicit new-session promotions merge tasks, including across reload"
   assert.match(text, /승급 세션 단계별 비용·토큰\nworker-lite · \$0 · 토큰 20 .*\nworker · \$0\.2 .*\nworker-hard · \$0\.4 /)
   assert.match(text, /합계 \$0\.7 · 토큰 80/)
   assert.equal((await fixture([])).text, text)
+})
+
+function profileSection(text) {
+  return text.split("\n\n").find(section => section.startsWith("품질 · 프로필별"))
+}
+
+const pending = () => rows("SELECT * FROM pending_escalations")
+
+test("one escalation before the replacement starts gives the same report as one after it starts", async () => {
+  const lead = "ses_lead", task = "ses_first", next = "ses_next"
+  const events = [session(lead), session(task, lead), ...step(task, "worker-lite", 1, 0), session(next, lead)]
+  const replacement = step(next, "worker", 3, 0.25)
+  const agent = { async list() { return { location, data: agents() } } }
+  const link = mark => mark("lead", lead, task, "escalated", { next_session_id: next })
+  const finish = async mark => assert.ok(await mark("lead", lead, task, "success"))
+  const scope = { ...location, workspaceID: "normal" }
+  const normal = await fixture([...events, ...replacement].map(e => ({ ...e, location: scope })), {
+    scope, agent, record: async mark => { assert.ok(await link(mark)); await finish(mark) },
+  })
+  let accepted
+  const early = await fixture([...events, async mark => { accepted = await link(mark) }, ...replacement],
+    { agent, record: finish })
+  assert.ok(accepted)
+  assert.equal(early.text, normal.text)
+  assert.match(early.text, /lite → worker 1건/)
+  assert.match(early.text, /최초 담당 기준 1건/)
+  assert.match(profileSection(early.text), /p1-[a-f0-9]{12} .*?\n  첫 시도 성공 0\.0% \(0\/1\)/)
+  assert.deepEqual(pending(), [])
+})
+
+test("pending handoffs survive a reload and a later lead final; duplicate calls and events count once", async () => {
+  const lead = "ses_private_lead", task = "ses_private_task", next = "ses_private_next"
+  const link = mark => mark("lead", lead, task, "escalated", { next_session_id: next })
+  const start = step(next, "worker-hard", 3, 1)[0]
+  const before = await fixture([session(lead), session(task, lead), ...step(task, "worker", 1, 0), session(next, lead)],
+    { record: async mark => {
+      assert.ok(await link(mark))
+      assert.ok(await link(mark))
+      assert.ok(await mark("lead", lead, task, "success"))
+    } })
+  assert.match(before.text, /worker → hard 0건/)
+  const held = pending()
+  assert.equal(held.length, 1)
+  for (const id of Object.values(held[0])) assert.match(id, /^[a-f0-9]{64}$/)
+  assert.doesNotMatch(readFileSync(file, "latin1") + before.text, /private/)
+  const { text } = await fixture([start])
+  assert.deepEqual(pending(), [])
+  assert.match(text, /worker → hard 1건/)
+  assert.match(text, /최초 담당 기준 1건/)
+  assert.match(profileSection(text), /첫 시도 성공 0\.0% \(0\/1\) · 최종 성공 100\.0% \(1\/1\)/)
+  assert.equal((await fixture([start], { record: async mark => assert.ok(await link(mark)) })).text, text)
+})
+
+test("only the assigning parent can reserve an unclaimed sibling for each hop of a chain", async () => {
+  const lead = "ses_lead", parent = "ses_parent", task = "ses_task", next = "ses_next", last = "ses_last"
+  await fixture([
+    session(lead), session(parent, lead), session(task, parent), ...step(task, "worker-lite", 1, 0),
+    session("ses_other", parent), ...step("ses_other", "worker-lite", 2, 0), session(next, parent), session(last, parent),
+    session("ses_foreign", lead), session("ses_ready", parent), ...step("ses_ready", "worker", 4, 0),
+  ], { record: async mark => {
+    const link = next_session_id => mark("orchestrator", parent, task, "escalated", { next_session_id })
+    assert.equal(await mark("lead", lead, task, "escalated", { next_session_id: next }), false)
+    for (const id of [task, "ses_foreign", "ses_unknown"]) assert.equal(await link(id), false)
+    assert.ok(await link(next))
+    assert.equal(await mark("orchestrator", parent, "ses_other", "escalated", { next_session_id: next }), false)
+    assert.ok(await link(last))
+    assert.equal(await mark("orchestrator", parent, "ses_other", "escalated", { next_session_id: last }), false)
+    assert.ok(await link("ses_ready"))
+  } })
+  await fixture(step(next, "worker", 6, 0.2), { record: async mark => {
+    assert.ok(await mark("lead", lead, next, "success")) // The abandoned sibling started late, independently.
+    assert.equal(await mark("lead", lead, "ses_ready", "success"), false)
+    assert.ok(await mark("orchestrator", parent, task, "escalated", { next_session_id: last }))
+  } })
+  const { text } = await fixture(step(last, "worker-hard", 8, 0.4))
+  assert.deepEqual(pending(), [])
+  assert.match(text, /최초 담당 기준 3건/)
+  assert.match(text, /lite → worker 1건 · worker → hard 1건/)
+})
+
+for (const ready of [false, true]) for (const reload of [false, true]) {
+  test(`replace a never-started handoff with a ${ready ? "running" : "waiting"} sibling, reload=${reload}`, async () => {
+    const lead = "ses_lead", task = "ses_task", abandoned = "ses_abandoned", next = "ses_next"
+    const accepted = []
+    const link = async (mark, next_session_id) => {
+      accepted.push(await mark("lead", lead, task, "escalated", { next_session_id }))
+    }
+    const events = [session(lead), session(task, lead), ...step(task, "worker-lite", 1, 0), session(abandoned, lead)]
+    if (reload) {
+      await fixture(events, { record: mark => link(mark, abandoned) })
+      events.length = 0
+    } else events.push(mark => link(mark, abandoned))
+    const replacement = step(next, "worker", 5, 0.25)
+    events.push(session(next, lead))
+    if (ready) events.push(...replacement)
+    let held
+    events.push(async mark => {
+      await link(mark, next)
+      await link(mark, next)
+      held = pending().map(row => row.target.slice(0, 10))
+    })
+    if (!ready) events.push(...replacement)
+    const { text } = await fixture(events, { record: async mark => assert.ok(await mark("lead", lead, task, "success")) })
+    assert.deepEqual(accepted, [true, true, true])
+    assert.deepEqual(held, ready ? [] : [shortID(next)])
+    assert.deepEqual(pending(), [])
+    assert.match(text, /최초 담당 기준 1건/)
+    assert.match(text, /lite → worker 1건/)
+    assert.match(profileSection(text), /첫 시도 성공 0\.0% \(0\/1\) · 최종 성공 100\.0% \(1\/1\)/)
+  })
+}
+
+test("invalid or post-final replacements leave both tasks' reservations intact", async () => {
+  const lead = "ses_lead", task = "ses_task", next = "ses_next", other = "ses_other", claimed = "ses_claimed"
+  await fixture([
+    session(lead), session(task, lead), ...step(task, "worker", 5, 0), session(next, lead),
+    session(other, lead), ...step(other, "worker", 6, 0), session(claimed, lead),
+    session("ses_wrong", lead), ...step("ses_wrong", "worker", 8, 0),
+    session("ses_old", lead), ...step("ses_old", "worker-hard", 1, 0),
+    session("ses_waiting", lead), session("ses_ready", lead), ...step("ses_ready", "worker-hard", 10, 0),
+  ], { record: async mark => {
+    const link = next_session_id => mark("lead", lead, task, "escalated", { next_session_id })
+    assert.ok(await link(next))
+    assert.ok(await mark("lead", lead, other, "escalated", { next_session_id: claimed }))
+    const held = pending()
+    for (const id of [claimed, "ses_wrong", "ses_old"]) assert.equal(await link(id), false)
+    assert.deepEqual(pending(), held)
+    assert.ok(await mark("lead", lead, task, "success"))
+    for (const id of ["ses_waiting", "ses_ready"]) assert.equal(await link(id), false)
+    assert.ok(await link(next))
+    assert.deepEqual(pending(), held)
+  } })
+  const { text } = await fixture([...step(next, "worker-hard", 12, 0), ...step(claimed, "worker-hard", 14, 0)])
+  assert.deepEqual(pending(), [])
+  assert.match(text, /worker → hard 2건/)
+  assert.match(profileSection(text), /첫 시도 성공 0\.0% \(0\/1\)/)
+})
+
+test("a QA start cancels a reservation without touching usage; a later worker switch cannot revive it", async () => {
+  const lead = "ses_lead", task = "ses_task", qa = "ses_qa", next = "ses_next"
+  const link = (mark, next_session_id) => mark("lead", lead, task, "escalated", { next_session_id })
+  const before = await fixture([
+    session(lead), session(task, lead), ...step(task, "worker-lite", 1, 0), session(qa, lead), session(next, lead),
+  ], { record: async mark => assert.ok(await link(mark, qa)) })
+  assert.equal(pending().length, 1)
+  const sessions = rows("SELECT * FROM usage_sessions")
+  const after = await fixture([step(qa, "qa", 100, 0)[0], step("ses_unobserved", "scout", 101, 0)[0]])
+  assert.equal(after.text, before.text)
+  assert.deepEqual(rows("SELECT * FROM usage_sessions"), sessions)
+  assert.deepEqual(pending(), [])
+  const markers = rows("SELECT * FROM non_worker_starts")
+  assert.equal(markers.length, 1)
+  for (const id of Object.values(markers[0])) assert.match(id, /^[a-f0-9]{64}$/)
+  await fixture([], { record: async mark => assert.equal(await link(mark, qa), false) })
+  const switched = await fixture([switchAgent(qa, "qa", "worker", 102), ...step(qa, "worker", 103, 0)],
+    { record: async mark => {
+      assert.equal(await link(mark, qa), false)
+      assert.ok(await link(mark, next))
+    } })
+  assert.match(switched.text, /최초 담당 기준 2건/)
+  assert.match(switched.text, /lite → worker 0건/)
+  const { text } = await fixture(step(next, "worker", 105, 0))
+  assert.match(text, /최초 담당 기준 2건/)
+  assert.match(text, /lite → worker 1건/)
+  assert.deepEqual(pending(), [])
+})
+
+test("known pre-upgrade QA usage blocks a reservation; unknown steps neither block nor cancel it", async () => {
+  const lead = "ses_lead", task = "ses_task", qa = "ses_qa", next = "ses_next"
+  const [start, end] = step(next, "worker-hard", 10, 0)
+  await fixture([session(lead), session(task, lead), ...step(task, "worker", 1, 0), session(qa, lead),
+    ...step(qa, "qa", 3, 0), session(next, lead), end])
+  const old = new DatabaseSync(file)
+  try { old.exec("DROP TABLE IF EXISTS non_worker_starts") } finally { old.close() }
+  await fixture([], { record: async mark => {
+    assert.equal(await mark("lead", lead, task, "escalated", { next_session_id: qa }), false)
+    assert.ok(await mark("lead", lead, task, "escalated", { next_session_id: next }))
+  } })
+  await fixture([end])
+  assert.equal(pending().length, 1)
+  assert.match((await fixture([start])).text, /worker → hard 1건/)
+  assert.deepEqual(pending(), [])
+})
+
+test("an earlier final blocks reservations; resolution rechecks lineage, chronology and the current tier", async () => {
+  const lead = "ses_lead", cases = ["final", "older", "same", "foreign", "switched"]
+  const events = [session(lead)]
+  for (const id of cases) events.push(session(`ses_${id}`, lead), ...step(`ses_${id}`, "worker-lite", 10, 0),
+    session(`ses_new_${id}`, lead))
+  events.push(switchAgent("ses_switched", "worker-lite", "worker", 12), ...step("ses_switched", "worker", 13, 0))
+  await fixture(events, { record: async mark => {
+    assert.ok(await mark("lead", lead, "ses_final", "success"))
+    for (const id of cases) assert.equal(await mark("lead", lead, `ses_${id}`, "escalated",
+      { next_session_id: `ses_new_${id}` }), id !== "final")
+  } })
+  assert.equal(pending().length, 4)
+  const { text } = await fixture([
+    ...step("ses_new_final", "worker", 20, 0), ...step("ses_new_older", "worker", 9, 0),
+    ...step("ses_new_same", "worker-lite", 20, 0), ...step("ses_new_same", "worker", 22, 0),
+    session("ses_new_foreign", "ses_elsewhere"), ...step("ses_new_foreign", "worker", 20, 0),
+    ...step("ses_new_switched", "worker-hard", 20, 0),
+  ])
+  assert.deepEqual(pending(), [])
+  assert.match(text, /최초 담당 기준 9건/)
+  assert.match(text, /lite → worker 1건 · worker → hard 1건/)
+  assert.match(text, /lite → hard 0건/)
+  assert.match(profileSection(text), /첫 시도 성공 100\.0% \(1\/1\)/)
+})
+
+test("a failed promotion write rolls back both the owner and consumption of the pending call", async () => {
+  const lead = "ses_lead", task = "ses_task", next = "ses_next"
+  await fixture([session(lead), session(task, lead), ...step(task, "worker-lite", 1, 0), session(next, lead)],
+    { record: async mark => assert.ok(await mark("lead", lead, task, "escalated", { next_session_id: next })) })
+  const start = step(next, "worker-hard", 5, 0)[0]
+  const db = new DatabaseSync(file)
+  try {
+    db.exec(`CREATE TRIGGER reject_handoff BEFORE INSERT ON usage_events WHEN NEW.promotion <> ''
+      BEGIN SELECT RAISE(ABORT, 'test failure'); END`)
+    assert.match((await fixture([start])).text, /일부 기록/)
+    assert.equal(pending().length, 1)
+    assert.equal(rows("SELECT * FROM task_owners").length, 1)
+    db.exec("DROP TRIGGER reject_handoff")
+  } finally { db.close() }
+  assert.match((await fixture([start])).text, /lite → hard 1건/)
+  assert.deepEqual(pending(), [])
+})
+
+test("pending table upgrades in place; event-time pruning expires both resolved and waiting links", async () => {
+  const lead = "ses_lead"
+  const agent = { async list() { return { location, data: agents() } } }
+  const original = await fixture([session(lead), session("ses_old", lead), ...step("ses_old", "worker", 1, 0.25)],
+    { agent, record: async mark => assert.ok(await mark("lead", lead, "ses_old", "success")) })
+  const old = new DatabaseSync(file)
+  try { old.exec("DROP TABLE IF EXISTS pending_escalations") } finally { old.close() }
+  assert.equal((await fixture([])).text, original.text)
+  assert.deepEqual(pending(), [])
+  const tasks = ["ses_a", "ses_b"]
+  await fixture(tasks.flatMap(id => [session(id, lead), ...step(id, "worker", 5, 0), session(id + "_new", lead)]),
+    { record: async mark => {
+      for (const id of tasks) assert.ok(await mark("lead", lead, id, "escalated", { next_session_id: id + "_new" }))
+    } })
+  await fixture(step("ses_a_new", "worker-hard", 10, 0))
+  await fixture([session("ses_review", lead), step("ses_review", "reviewer", 1000, 0)[0]])
+  assert.equal(pending().length, 1)
+  assert.equal(rows("SELECT * FROM non_worker_starts").length, 1)
+  const { text } = await fixture(Array.from({ length: 128 }, (_, i) => session(`root-${i}`, undefined, 100 + i)))
+  assert.doesNotMatch(text, /작업 품질|에스컬레이션/)
+  assert.deepEqual(pending(), [])
+  assert.deepEqual(rows("SELECT * FROM non_worker_starts"), [])
+  assert.deepEqual(rows("PRAGMA foreign_key_check"), [])
+})
+
+test("profiles follow the first observed step across live changes, late events, resumes and both handoffs", async () => {
+  const lead = "ses_lead", first = "ses_first", next = "ses_next", fresh = "ses_fresh"
+  const data = agents()
+  data[1].instructions = { selected: "private-selected", unselected: "private-unselected" }
+  let reads = 0
+  const agent = { async list() { reads++; return { location, data } } }
+  const { text } = await fixture([
+    session(lead), session(first, lead), session(next, lead), session(fresh, lead),
+    ...step(first, "worker-lite", 10, 0), () => { data[0].system += "\nprivate-change" },
+    ...step(first, "worker-lite", 2, 0), ...step(first, "worker-lite", 11, 0),
+    switchAgent(first, "worker-lite", "worker", 13), ...step(first, "worker", 14, 0),
+    ...step(next, "worker-hard", 16, 1), ...step(fresh, "worker", 18, 0),
+  ], { agent, record: async mark => {
+    assert.ok(await mark("lead", lead, first, "escalated", { next_session_id: next }))
+    assert.ok(await mark("lead", lead, first, "success"))
+    assert.ok(await mark("lead", lead, fresh, "success"))
+  } })
+  const section = profileSection(text)
+  assert.match(section, /기록.*누락.*과대평가/)
+  assert.match(section, /p1-[a-f0-9]{12} · 차단 0 · 미판정 0\n  첫 시도 성공 0\.0% \(0\/1\) · 최종 성공 100\.0% \(1\/1\)/)
+  assert.match(section, /p1-[a-f0-9]{12} · 차단 0 · 미판정 0\n  첫 시도 성공 100\.0% \(1\/1\) · 최종 성공 100\.0% \(1\/1\)/)
+  assert.equal(new Set(section.match(/p1-\w+/g)).size, 2)
+  assert.equal(reads, 3)
+  data[2].steps++
+  assert.equal(profileSection((await fixture(step(first, "worker", 21, 0), { agent })).text), section)
+  assert.equal(reads, 3)
+  assert.doesNotMatch(readFileSync(file, "latin1") + text, /private/)
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    const profiles = db.prepare("SELECT session, profile FROM task_profiles").all()
+    assert.equal(profiles.length, 3)
+    const id = s => profiles.find(p => p.session.startsWith(shortID(s))).profile
+    assert.notEqual(id(first), id(fresh))
+    assert.equal(id(next), id(fresh))
+    assert.ok(section.includes(`${id(first)} · 차단 0 · 미판정 0\n  첫 시도 성공 0.0%`))
+  } finally { db.close() }
+})
+
+test("a provider, model or variant reload before lookup leaves the original task unknown even after resume", async () => {
+  const changes = [{ providerID: "private-provider" }, { id: "private-model" }, { variant: "private-variant" }]
+  let reads = 0
+  const events = changes.flatMap((_, i) => step(`ses_mismatch_${i}`, "worker-lite", i * 2, 0))
+  const { text } = await fixture([...events, ...step("ses_match", "worker-lite", 7, 0),
+    ...step("ses_mismatch_0", "worker-lite", 9, 0)], {
+    agent: { async list() {
+      const data = agents()
+      Object.assign(data.find(item => item.id === "worker-lite").model, changes[reads++])
+      return { location, data }
+    } },
+  })
+  assert.equal(reads, 4)
+  assert.match(profileSection(text), /unknown · 차단 0 · 미판정 3/)
+  assert.match(profileSection(text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 1/)
+  assert.doesNotMatch(readFileSync(file, "latin1") + text, /private/)
+})
+
+test("each recorded correction excludes first pass only; blocked and unlabeled are outside both denominators", async () => {
+  const lead = "ses_lead", qa = "ses_qa", reviewer = "ses_reviewer"
+  const events = [session(lead), session(qa, lead), session(reviewer, lead)]
+  const cases = ["clean", "rework", "qa", "review", "inplace", "skip", "new", "next", "failed", "blocked", "open"]
+  for (const [i, name] of cases.entries()) {
+    const task = `ses_case_${name}`
+    const role = name === "next" ? "worker-hard" : name === "skip" ? "worker-lite" : "worker"
+    events.push(session(task, lead), ...step(task, role, i * 3, 0))
+    if (name === "inplace" || name === "skip") events.push(switchAgent(task, role, "worker-hard", i * 3 + 2))
+  }
+  const { text } = await fixture(events, {
+    agent: { async list() { return { location, data: agents() } } },
+    record: async mark => {
+      assert.ok(await mark("lead", lead, "ses_case_new", "escalated", { next_session_id: "ses_case_next" }))
+      for (const name of cases) {
+        if (name === "next" || name === "open") continue
+        const final = ["blocked", "failed"].includes(name) ? name : "success"
+        assert.ok(await mark("lead", lead, `ses_case_${name}`, final))
+      }
+      assert.ok(await mark("reviewer", reviewer, "ses_case_clean", "inconclusive"))
+      assert.ok(await mark("qa", qa, "ses_case_clean", "unverified"))
+      assert.ok(await mark("lead", lead, "ses_case_rework", "rework"))
+      assert.ok(await mark("lead", lead, "ses_case_rework", "rework", { round: 2 }))
+      assert.ok(await mark("qa", qa, "ses_case_qa", "failed"))
+      assert.ok(await mark("qa", qa, "ses_case_qa", "verified", { round: 2 }))
+      assert.ok(await mark("reviewer", reviewer, "ses_case_review", "changes_required"))
+      assert.ok(await mark("reviewer", reviewer, "ses_case_review", "pass", { round: 2 }))
+    },
+  })
+  assert.match(text, /최초 담당 기준 10건/)
+  assert.match(profileSection(text), /p1-[a-f0-9]{12} · 차단 1 · 미판정 1\n  첫 시도 성공 12\.5% \(1\/8\) · 최종 성공 87\.5% \(7\/8\)$/)
+})
+
+test("pre-profile owners stay unknown after upgrade; known profiles are scoped and cascade with their tree", async () => {
+  const task = "ses_old", lead = "ses_lead"
+  const agent = { async list() { return { location, data: agents() } } }
+  const events = [session(lead), session(task, lead), ...step(task, "worker", 1, 0.25)]
+  const { text } = await fixture(events, { record: async mark => assert.ok(await mark("lead", lead, task, "success")) })
+  const old = new DatabaseSync(file)
+  try { old.exec("DROP TABLE task_profiles") } finally { old.close() }
+  assert.equal((await fixture([], { agent })).text, text)
+  const resumed = await fixture([...step(task, "worker", 3, 0.5), ...step(task, "worker", 0, 0)], { agent })
+  assert.match(profileSection(resumed.text), /unknown · 차단 0 · 미판정 0\n  첫 시도 성공 100\.0% \(1\/1\) · 최종 성공 100\.0% \(1\/1\)$/)
+  assert.match(resumed.text, /합계 \$0\.75/)
+  const scope = { ...location, workspaceID: "other" }
+  const other = await fixture(events.map(e => ({ ...e, location: scope })), { scope, agent })
+  assert.match(profileSection(other.text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 1\n  첫 시도 성공 — \(0\/0\) · 최종 성공 — \(0\/0\)/)
+  await fixture([session("ses_new", lead), ...step("ses_new", "worker", 10, 0)], { agent })
+  const roots = Array.from({ length: 128 }, (_, i) => session(`root-${i}`, undefined, 100 + i))
+  await fixture(roots.slice(0, 127))
+  const db = new DatabaseSync(file, { readOnly: true })
+  try {
+    const count = db.prepare("SELECT count(*) n FROM task_profiles")
+    assert.equal(count.get().n, 2)
+    assert.equal(profileSection((await fixture(roots.slice(-1))).text), undefined)
+    assert.equal(count.get().n, 1)
+    assert.deepEqual(db.prepare("PRAGMA foreign_key_check").all(), [])
+    assert.equal((await fixture([], { scope })).text, other.text)
+  } finally { db.close() }
+})
+
+test("failed profile reads never use stale data or leak diagnostics, and later events still collect", async () => {
+  let reads = 0
+  const agent = { async list() {
+    if (++reads === 2) throw new Error("private-error")
+    return { location, data: agents() }
+  } }
+  const { text } = await fixture([
+    ...step("ses_ok", "worker", 1, 0.1), ...step("ses_missing", "worker", 3, 0.2),
+    ...step("ses_missing", "worker", 5, 0.3), ...step("ses_other", "worker", 7, 0.4),
+  ], { agent })
+  assert.equal(reads, 3)
+  assert.match(profileSection(text), /unknown · 차단 0 · 미판정 1/)
+  assert.match(profileSection(text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 2/)
+  assert.match(text, /합계 \$1 · 토큰 80/)
+  assert.doesNotMatch(readFileSync(file, "latin1") + text, /private|수집이 중단/)
+  assert.equal((await fixture([], { agent })).text, text)
+})
+
+test("overlapping subscribers cannot fill or replace a claimed profile during lookup", async () => {
+  const start = step("ses_overlap", "worker", 5, 0)[0]
+  const claimed = Promise.withResolvers(), release = Promise.withResolvers()
+  const initial = fixture([start], { agent: { list() { claimed.resolve(); return release.promise } } })
+  await claimed.promise
+  let reads = 0
+  const competing = { async list() { reads++; return { location, data: agents() } } }
+  const second = await fixture([start, step("ses_overlap", "worker", 1, 0)[0]], { agent: competing })
+  release.resolve({ location, data: agents() })
+  const first = await initial
+  assert.equal(reads, 0)
+  assert.match(profileSection(second.text), /unknown/)
+  assert.match(profileSection(first.text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 1/)
+  assert.equal((await fixture([start], { agent: competing })).text, first.text)
+  assert.equal(reads, 0)
+})
+
+test("each TUI profile page keeps the caveat, ID and rates together", async () => {
+  const data = agents()
+  const events = Array.from({ length: 7 }, (_, i) => step(`ses_${i}`, "worker", i, 0)[0])
+  const { text } = await fixture(events, { agent: { async list() { data[0].steps++; return { location, data } } } })
+  let command, pages
+  tui.setup({
+    client: { rpc: () => ({ async summary() { return text } }) },
+    location,
+    keymap: { layer(factory) { command = factory().commands[0] } },
+    ui: { dialog: { async select({ options }) {
+      pages = options.filter(item => item.title.startsWith("품질 · 프로필별")).map(item => item.value)
+    } } },
+  })
+  await command.run()
+  assert.deepEqual(pages.map(page => page.message.split("\n").length), [12, 2])
+  for (const page of pages) {
+    assert.match(page.title, /누락.*과대평가/)
+    assert.match(page.message, /^p1-[a-f0-9]{12} .*미판정 1\n  첫 시도 성공/)
+    assert.match(page.message, /최종 성공 — \(0\/0\)$/)
+  }
 })
 
 test("a locked outcome write is nonfatal, remains unknown and expires with its tree", async () => {
@@ -357,7 +1024,9 @@ test("TUI can select the final page of a long session list with a single summary
 test("an existing samples-only database upgrades in place without fabricating past usage", async () => {
   await fixture([event("execution.failed", 1)])
   const db = new DatabaseSync(file)
-  db.exec("DROP TABLE task_marks; DROP TABLE task_owners; DROP TABLE usage_events; DROP TABLE usage_sessions")
+  db.exec(`DROP TABLE IF EXISTS non_worker_starts; DROP TABLE IF EXISTS pending_escalations;
+    DROP TABLE task_profiles; DROP TABLE task_marks;
+    DROP TABLE task_owners; DROP TABLE usage_events; DROP TABLE usage_sessions`)
   db.close()
   assert.match((await fixture([])).text, /실행 종료 1건 · 실패 1/)
   const { text } = await fixture([session("new"), ...step("new", "worker", 2, 0.1)])
@@ -448,7 +1117,8 @@ test("the SDK loads the same clone DB from a deep sibling, not cwd, HOME or XDG"
     let summary
     const close = await server.setup({
       location: ${JSON.stringify(location)},
-      tool: { async transform() {} },
+      tool: { async transform() {}, async hook() {} },
+      session: { async hook() {} },
       rpc: { async register(_, handlers) { summary = handlers.summary } },
       event: { async *subscribe() {} },
     })

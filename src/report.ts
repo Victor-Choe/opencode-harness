@@ -87,7 +87,7 @@ function amount(t: Total) {
   return `${cost} · ${usage}`
 }
 
-function usageReport(rows: UsageGroup[], tasks: Task[]) {
+function usageReport(rows: UsageGroup[], promoted: Set<string>) {
   if (!rows.length) return []
   const all = emptyTotal()
   const agents = new Map<string, Total>()
@@ -95,8 +95,6 @@ function usageReport(rows: UsageGroup[], tasks: Task[]) {
   const trees = new Map<string, Total>()
   const sessions = new Map<string, Total>()
   const partial = new Set<string>()
-  const promoted = new Set(rows.filter(row => row.promotion).map(row => row.session))
-  for (const task of tasks) if (task.previous) promoted.add(task.previous)
   const stages = new Map<string, Total>()
   for (const row of rows) {
     add(all, row)
@@ -145,32 +143,34 @@ function rate(n: number, d: number) {
   return `${d ? `${(100 * n / d).toFixed(1)}%` : "—"} (${n}/${d})`
 }
 
-function qualityReport(tasks: Task[]) {
+function qualityReport(tasks: Task[], promoted: Set<string>) {
   const first = tasks.filter(task => !task.previous)
   if (!first.length) return []
   const metrics = (items: Task[]) => {
     const labeled = items.filter(t => t.final)
-    const success = labeled.filter(t => t.final === "success").length
+    const successes = labeled.filter(t => t.final === "success")
+    const success = successes.length
     const failed = labeled.filter(t => t.final === "failed").length
+    const clean = successes.filter(t => !t.reworks && !t.failed && !t.rejected && !promoted.has(t.session))
     return {
       coverage: rate(labeled.length, items.length),
       success: rate(success, success + failed),
+      firstPass: rate(clean.length, success + failed),
       rework: rate(labeled.filter(t => t.reworks > 0).length, labeled.length),
       rejection: rate(sum(items.map(t => t.rejected)), sum(items.map(t => t.reviews))),
       blocked: labeled.length - success - failed, unknown: items.length - labeled.length,
     }
   }
-  const groups = (title: string, key: (t: Task) => string) => {
+  const quality = (name: string, m: ReturnType<typeof metrics>) =>
+    `${name} · 수집 ${m.coverage} · 성공 ${m.success} · 재작업 ${m.rework} · 반려 ${m.rejection}`
+  const groups = (title: string, key: (t: Task) => string, format = quality) => {
     const grouped = new Map<string, Task[]>()
     for (const task of first) {
       const id = key(task)
       if (!grouped.has(id)) grouped.set(id, [])
       grouped.get(id)!.push(task)
     }
-    return [title, ...Array.from(grouped, ([name, items]) => {
-      const m = metrics(items)
-      return `${name} · 수집 ${m.coverage} · 성공 ${m.success} · 재작업 ${m.rework} · 반려 ${m.rejection}`
-    })].join("\n")
+    return [title, ...Array.from(grouped, ([name, items]) => format(name, metrics(items)))].join("\n")
   }
   const m = metrics(first)
   return [
@@ -183,6 +183,9 @@ function qualityReport(tasks: Task[]) {
     ].join("\n"),
     groups("품질 · 에이전트별", t => t.label.split(" ")[0]!),
     groups("품질 · 모델별", t => `${t.label.split(" ")[1]}${t.variant ? `#${t.variant}` : ""}`),
+    groups("품질 · 프로필별 · 기록된 라벨·승급 기준 (누락 시 첫 시도 성공률 과대평가 가능)",
+      t => typeof t.profile === "string" && /^p1-[a-f0-9]{12}$/.test(t.profile) ? t.profile : "unknown",
+      (name, m) => `${name} · 차단 ${m.blocked} · 미판정 ${m.unknown}\n  첫 시도 성공 ${m.firstPass} · 최종 성공 ${m.success}`),
   ]
 }
 
@@ -196,5 +199,7 @@ export function report(rows: Sample[], usage: UsageGroup[] = [], tasks: Task[] =
     ...section("단계", rows.filter(row => row.kind === "step")),
     ...section("도구", rows.filter(row => row.kind === "tool")),
   ].join("\n")
-  return [...qualityReport(tasks), ...usageReport(usage, tasks), recent].join("\n\n")
+  const promoted = new Set(usage.filter(row => row.promotion).map(row => row.session))
+  for (const task of tasks) if (task.previous) promoted.add(task.previous)
+  return [...qualityReport(tasks, promoted), ...usageReport(usage, promoted), recent].join("\n\n")
 }

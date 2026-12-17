@@ -3,7 +3,7 @@ import { createRequire } from "node:module"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 import type { DatabaseSync } from "node:sqlite"
-import { hash, type Observation, type Sample } from "./metrics.js"
+import { hash, isWorker, type Observation, type Sample } from "./metrics.js"
 import { isSample } from "./report.js"
 import { usageHistory, usageSchema } from "./usage.js"
 import { outcomeHistory, outcomeSchema, type Outcome } from "./outcomes.js"
@@ -107,7 +107,12 @@ function connect() {
       SELECT kind, status, label, ms, first FROM samples
       WHERE scope = ? ORDER BY created DESC, event DESC LIMIT 128
     `)
-    return { db, put, select, usage: usageHistory(db), outcomes: outcomeHistory(db) }
+    const usage = usageHistory(db)
+    const outcomes = outcomeHistory(db, (scope, session, to, at) => {
+      // Replayed owner events must not make an old tree look active today.
+      usage.append(scope, at ?? Date.now(), hash("handoff", session), { kind: "promotion", session, to })
+    })
+    return { db, put, select, usage, outcomes }
   } catch (error) {
     db.close()
     throw error
@@ -132,25 +137,29 @@ export function history(scope: string) {
   return {
     append(created: number, id: string, row?: Sample, observation?: Observation) {
       const event = hash(id)
-      use(({ db, put, usage, outcomes }) => {
+      return use(({ db, put, usage, outcomes }) => {
         if (observation) db.exec("BEGIN IMMEDIATE")
         if (row) put.run(scope, event, created, row.kind, row.status, row.label, row.ms, row.first)
         if (observation) {
-          usage.append(scope, created, event, observation)
-          if (observation.kind === "owner") outcomes.observe(scope, created, observation)
+          if (observation.kind !== "non-worker") usage.append(scope, created, event, observation)
+          // A paired end may be the first evidence if the start preceded session.created.
+          if (observation.kind === "non-worker" || (observation.kind === "usage" && observation.label !== "?"
+            && !isWorker(observation.label.split(" ")[0]!))) outcomes.nonWorker(scope, observation.session)
+          const first = observation.kind === "owner" && outcomes.observe(scope, created, observation)
           db.exec("COMMIT")
+          // Claim before any asynchronous lookup. Only the inserting subscriber
+          // can attach a profile; old owners and failed reads stay unknown.
+          if (first) return (id: string) => use(handle => handle.outcomes.profile(scope, observation.session, created, id))
         }
         // On failure use() closes the connection, rolling back the entire event.
       })
     },
     record(mark: Outcome) {
-      return use(({ db, usage, outcomes }) => {
+      return use(({ db, outcomes }) => {
         db.exec("BEGIN IMMEDIATE")
-        const accepted = outcomes.record(scope, mark, (session, to) => {
-          usage.append(scope, Date.now(), hash("handoff", session), { kind: "promotion", session, to })
-        })
+        const reason = outcomes.record(scope, mark)
         db.exec("COMMIT")
-        return accepted
+        return reason
       })
     },
     tasks: () => use(({ outcomes }) => outcomes.read(scope)),

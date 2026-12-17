@@ -1,9 +1,17 @@
 import { Plugin } from "@opencode/plugin"
+import { fileURLToPath } from "node:url"
+import { checkpointTool } from "./checkpoint.js"
 import { history } from "./database.js"
+import { failureGuard } from "./guard.js"
 import { collector, hash, measure, types } from "./metrics.js"
 import { report } from "./report.js"
 import { Stats } from "./rpc.js"
 import { outcomeInput, parseOutcome } from "./outcomes.js"
+import { currentProfile } from "./profile.js"
+import { checkDelegation } from "./sessions.js"
+import { worktreeTool } from "./worktree.js"
+
+const workspace = fileURLToPath(new URL("../../", import.meta.url))
 
 export default Plugin.define({
   id: Stats.id,
@@ -15,26 +23,41 @@ export default Plugin.define({
     let degraded = false
     let stopped = false
 
+    const guard = failureGuard()
+    await ctx.tool.hook("execute.before", event => {
+      guard.before(event)
+      if (event.tool === "subagent") return checkDelegation(ctx, controller.signal, event)
+    })
+    await ctx.tool.hook("execute.after", guard.after)
+    await ctx.session?.hook?.("prompt", guard.prompt)
+    await ctx.tool.transform(editor => {
+      editor.add(checkpointTool(workspace, ctx.permission.assert))
+      editor.add(worktreeTool(workspace, ctx.permission.assert))
+    })
+
     await ctx.tool.transform(editor => editor.add({
       name: "harness_outcome",
-      description: "Record a worker task label. Use the original worker sessionID as task_id. Lead: success/failed/blocked. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. QA: verified/failed/unverified. Never retry a skipped label.",
+      description: "Label the original worker sessionID. Lead: success/failed/blocked. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. QA: verified/failed/unverified. Omitted rounds are assigned. Never retry a skipped label.",
       options: { codemode: false, permission: "harness_outcome" },
       input: outcomeInput,
       async execute(input, context) {
         const { agent, sessionID, id, messageID } = context
-        const mark = parseOutcome(input, agent, sessionID)
-        const skip = { content: "Skipped; continue without retrying." }
-        if (!mark || controller.signal.aborted) return skip
+        const mark = parseOutcome(input, agent, sessionID, messageID)
+        const skip = (reason: string) => ({ content: `Skipped: ${reason}.` })
+        if (!mark) return skip("invalid input or role")
+        if (controller.signal.aborted) return skip("unavailable")
         await ctx.permission.assert({
           sessionID, agent, action: "harness_outcome", resources: ["*"], save: [],
           source: { type: "tool", id, messageID },
         })
         try {
-          if (!controller.signal.aborted && records.record(mark)) return { content: "Recorded." }
+          if (controller.signal.aborted) return skip("unavailable")
+          const reason = records.record(mark)
+          return reason ? skip(reason) : { content: "Recorded." }
         } catch {
           degraded = true
+          return skip("unavailable")
         }
-        return skip
       },
     }))
 
@@ -62,7 +85,12 @@ export default Plugin.define({
         try {
           const sample = collect(event)
           const observation = measure(event, sample)
-          if (sample || observation) records.append(event.created, event.id, sample, observation)
+          if (!sample && !observation) continue
+          const saveProfile = records.append(event.created, event.id, sample, observation)
+          if (saveProfile && event.type === "session.step.started") {
+            const id = await currentProfile(ctx, controller.signal, event.data)
+            if (id) saveProfile(id)
+          }
         } catch {
           degraded = true
         }

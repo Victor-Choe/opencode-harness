@@ -5,7 +5,7 @@ import { join } from "node:path"
 import { Host } from "@opencode/plugin/host"
 import { ensurePluginRuntime } from "@opencode/plugin/runtime"
 import { createPluginSources } from "@opencode/plugin/source"
-import { clone } from "./fixture.mjs"
+import { clone, registry } from "./fixture.mjs"
 
 assert.ok(process.versions.bun)
 const { temp, root, cleanup: remove } = clone()
@@ -21,16 +21,17 @@ try {
   const server = (await sources.read(paths.server)).module.default
   const tui = (await Host.load(paths.tui)).default
   const location = { directory: "/fixture", project: { id: "test", canonical: "/fixture" } }
-  for (const write of [true, false]) {
-    let summary, command, result, outcome
+  for (const initial of [true, false]) {
+    let summary, command, result
+    const { tools, hooks, tool, session } = registry()
     const ready = Promise.withResolvers()
     const cleanup = await server.setup({
       location,
-      tool: { async transform(fn) { fn({ add(tool) { outcome = tool } }) } },
+      tool, session,
       permission: { async assert({ action }) { assert.equal(action, "harness_outcome") } },
       rpc: { async register(_, handlers) { summary = handlers.summary } },
       event: { async *subscribe({ signal }) {
-        if (write) {
+        if (initial) {
           const data = { sessionID: "fixture", assistantMessageID: "msg" }
           yield { id: "session", type: "session.created", location, created: 0, data: { sessionID: "fixture" } }
           yield { id: "start", type: "session.step.started", location, created: 1,
@@ -42,6 +43,12 @@ try {
           yield { id: "assigned", type: "session.step.started", location, created: 33,
             data: { sessionID: "ses_work", assistantMessageID: "child-message", started: 33, agent: "worker",
               model: { providerID: "openai", id: "gpt-6.3-astra", variant: "medium" } } }
+          yield { id: "replacement", type: "session.created", location, created: 34,
+            data: { sessionID: "ses_next", parentID: "fixture" } }
+        } else {
+          yield { id: "promoted", type: "session.step.started", location, created: 35,
+            data: { sessionID: "ses_next", assistantMessageID: "next-message", started: 35, agent: "worker-hard",
+              model: { providerID: "openai", id: "gpt-6.3-astra", variant: "xhigh" } } }
         }
         ready.resolve()
         await new Promise(resolve => signal.addEventListener("abort", resolve, { once: true }))
@@ -49,9 +56,22 @@ try {
     })
     try {
       await ready.promise
-      assert.equal(outcome.name, "harness_outcome")
-      if (write) assert.equal((await outcome.execute({ task_id: "ses_work", status: "blocked" },
-        { sessionID: "fixture", agent: "lead", id: "test", messageID: "msg" })).content, "Recorded.")
+      assert.deepEqual([...tools.keys()].sort(), ["harness_checkpoint", "harness_outcome", "harness_worktree"])
+      const outcome = tools.get("harness_outcome")
+      if (initial) {
+        const context = { sessionID: "fixture", agent: "lead", id: "test", messageID: "msg" }
+        for (const id of ["first", "second"]) {
+          const call = { ...context, id, tool: "read", input: { path: "missing" }, codemode: false }
+          await hooks.get("execute.before")(call)
+          const end = { ...call, status: "error", error: { message: "missing" } }
+          await hooks.get("execute.after")(end)
+          if (id === "second") assert.match(end.error.message, /^missing\n\nGUARD: Repeated failure/)
+        }
+        assert.equal((await outcome.execute({ task_id: "ses_work", status: "escalated", next_session_id: "ses_next" },
+          context)).content, "Recorded.")
+        assert.equal((await outcome.execute({ task_id: "ses_work", status: "blocked" }, context)).content, "Recorded.")
+      }
+      assert.match(await summary({}), initial ? /worker → hard 0건/ : /worker → hard 1건/)
       assert.match(await summary({}), /라벨 수집률 100\.0% \(1\/1\) · 미판정 0 · 차단 1/)
       tui.setup({
         location,
@@ -73,7 +93,7 @@ try {
       await cleanup()
     }
   }
-  console.log(`Bun ${Bun.version}: host loader, SQLite reopen and TUI RPC passed`)
+  console.log(`Bun ${Bun.version}: host loader, guard Tool.Error, SQLite reopen and TUI RPC passed`)
 } finally {
   sources.dispose()
   process.chdir(cwd)
