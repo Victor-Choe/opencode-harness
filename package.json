@@ -13,7 +13,8 @@
     "setup": "node scripts/install.mjs --apply",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
-    "test": "node test/run.mjs"
+    "test": "node test/run.mjs",
+    "eval": "node eval/cli.mjs"
   },
   "dependencies": {
     "@opencode/plugin": "2.5.1"

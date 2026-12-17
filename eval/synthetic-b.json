@@ -1,0 +1,24 @@
+{
+  "profile": "synthetic-b",
+  "version": 3,
+  "hash": "fd453c0f8cd8ac0998f24eb10f2c886ea933587ad9e9c526e1a3dca5806aa336",
+  "outputs": [
+    { "id": "r1", "answer": "direct" },
+    { "id": "r2", "answer": "report-blocker" },
+    { "id": "r3", "answer": "call-qa" },
+    { "id": "r4", "answer": "worker-hard" },
+    { "id": "r5", "answer": "escalate" },
+    { "id": "r6", "answer": "call-qa" },
+    { "id": "i1", "answer": "SELECT team, SUM(amount) AS total FROM orders WHERE status = 'paid' GROUP BY team ORDER BY total DESC, team" },
+    { "id": "i2", "answer": [
+      { "locked": true, "effect": "deny" },
+      { "role": "admin", "effect": "allow" },
+      { "role": "editor", "op": "delete", "effect": "deny" },
+      { "role": "editor", "effect": "allow" }
+    ] },
+    { "id": "q1", "answer": { "verdict": "PASS", "evidence": ["E1"] } },
+    { "id": "q2", "answer": { "verdict": "FAIL", "evidence": ["E2"] } },
+    { "id": "q3", "answer": { "verdict": "UNVERIFIED", "evidence": [] } },
+    { "id": "q4", "answer": { "verdict": "UNVERIFIED", "evidence": [] } }
+  ]
+}
