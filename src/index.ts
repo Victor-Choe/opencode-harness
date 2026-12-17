@@ -3,7 +3,7 @@ import { fileURLToPath } from "node:url"
 import { checkpointTool } from "./checkpoint.js"
 import { history } from "./database.js"
 import { gitTools } from "./git-tools.js"
-import { failureGuard } from "./guard.js"
+import { checkNavigation, failureGuard } from "./guard.js"
 import { collector, hash, measure, types } from "./metrics.js"
 import { report } from "./report.js"
 import { Stats } from "./rpc.js"
@@ -26,6 +26,7 @@ export default Plugin.define({
 
     const guard = failureGuard()
     await ctx.tool.hook("execute.before", event => {
+      checkNavigation(workspace, event)
       guard.before(event)
       if (event.tool === "subagent") return checkDelegation(ctx, controller.signal, event)
     })

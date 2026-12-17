@@ -96,6 +96,7 @@ test("linked workspace assigns the expected model and variant to every role", t 
   const { agents } = effectiveWorkspace(t)
   const models = Object.fromEntries(Object.entries(agents).map(([id, agent]) => [id, agent.model]))
   assert.deepEqual(models, {
+    build: undefined,
     explore: "opencode/muse-ember-1.1-free#low",
     general: "opencode-go/deepseek-v4.1-flash#high",
     compaction: "claude-agent/opus#high",
@@ -331,6 +332,19 @@ test("both coordinators route independent verification to a fresh worker before 
   }
 })
 
+test("navigation MCPs expose only lookups to roles that search code", t => {
+  const { agents, effect } = effectiveWorkspace(t)
+  for (const id of ["plan", ...Object.keys(agents)]) {
+    const allowed = ["build", "lead", "orchestrator", "scout", "reviewer", "worker", "worker-hard"].includes(id)
+    for (const action of ["codenav_lsp_goto_definition", "codenav_lsp_find_references", "codenav_lsp_document_symbols",
+      "codenav_lsp_workspace_symbols", "codenav_lsp_diagnostics", "astgrep_find_code"])
+      assert.equal(effect(id, action, "*"), allowed ? "allow" : "deny", `${id}: ${action}`)
+    for (const action of ["codenav_lsp_rename", "codenav_lsp_format_document", "codenav_lsp_code_actions",
+      "codenav_lsp_start_server", "astgrep_find_code_by_rule", "astgrep_future"])
+      assert.equal(effect(id, action, "*"), "deny", `${id}: ${action}`)
+  }
+})
+
 test("read-only Git tools are denied globally and allowed only for the seven intended roles", t => {
   const { agents, effect } = effectiveWorkspace(t)
   const allowed = ["lead", "orchestrator", "scout", "worker-lite", "worker", "worker-hard", "reviewer"]
@@ -417,6 +431,7 @@ test("dry run is read-only; linked workspace survives relocation, including clon
     assert.ok(agents.lead.permissions.some(p => p.action === "subagent" && p.resource === "orchestrator"))
     const collect = collector()
     for (const [agent, value] of Object.entries(agents)) {
+      if (agent === "build") continue // Permissions only; OpenCode selects its model.
       const [providerID, id] = value.model.split("#")[0].split("/")
       const data = { sessionID: "fixture", assistantMessageID: agent, agent, model: { providerID, id }, started: 0 }
       collect({ type: "session.step.started", data })

@@ -152,6 +152,24 @@ test("registered tools use the clone parent, respect denials and keep public met
   assert.deepEqual(rows("SELECT DISTINCT label FROM samples WHERE kind='tool'").map(r => r.label).sort(), [...names].sort())
 })
 
+test("navigation guards confine inputs and cap AST searches through the host hook", async () => {
+  await fixture([], { check: async (_, tools, hooks) => {
+    const before = hooks.get("execute.before")
+    const source = join(root, "example.ts")
+    writeFileSync(source, "export const x = 1")
+    symlinkSync(source, join(root, "link.ts"))
+    const symbols = file_path => before({ tool: "codenav_lsp_document_symbols", input: { file_path } })
+    await symbols(source)
+    for (const path of [join(root, "link.ts"), join(root, "package.json"), "example.ts"])
+      assert.throws(() => symbols(path), /absolute source path/)
+    const search = { tool: "astgrep_find_code", input: { language: "typescript", project_folder: root, max_results: 999 } }
+    await before(search)
+    assert.equal(search.input.max_results, 50)
+    for (const project_folder of [join(temp, ".."), process.cwd(), "--update-all"])
+      assert.throws(() => before({ ...search, input: { ...search.input, project_folder } }), /absolute source path/)
+  } })
+})
+
 test("registered hooks deliver guard alerts to direct results and errors and reset on lead prompts", async () => {
   await fixture([], { check: async (_, tools, hooks) => {
     const call = { sessionID: "session", agent: "lead", messageID: "msg", codemode: false }
