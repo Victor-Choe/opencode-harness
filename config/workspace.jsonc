@@ -194,7 +194,7 @@
     "scout": {
       "description": "Read-only discovery of code paths, reusable patterns, dependencies and relevant tests.",
       "mode": "subagent",
-      "model": "opencode/muse-ember-1.1-free#low",
+      "model": "opencode/muse-ember-1.1-free#medium",
       "steps": 30,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
@@ -293,7 +293,7 @@
     "worker": {
       "description": "Default for feature implementation, bug fixes, diagnosis, tests and refactoring.",
       "mode": "subagent",
-      "model": "openai/gpt-6.3-astra#high",
+      "model": "opencode-go/deepseek-v4.1-flash#high",
       "steps": 80,
       "permissions": [
         { "action": "subagent", "resource": "*", "effect": "deny" },
