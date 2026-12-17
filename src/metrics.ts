@@ -28,7 +28,7 @@ const known = new Set([
   "build", "plan", "explore", "general", "compaction", "lead", "orchestrator", "scout",
   "qa", "reviewer", "worker-lite", "worker", "worker-hard",
   "read", "write", "edit", "patch", "apply_patch", "shell", "bash", "glob", "grep",
-  "subagent", "question", "webfetch", "websearch", "harness_outcome",
+  "subagent", "question", "webfetch", "websearch", "harness_outcome", "harness_checkpoint", "harness_worktree",
   "openai", "anthropic", "google", "opencode", "github-copilot", "claude-agent", "opencode-go",
   "gpt-5", "gpt-6.3-astra", "opus", "sonnet", "muse-ember-1.1-free", "deepseek-v4.1-flash",
 ])
@@ -131,9 +131,14 @@ export function promotion(previous: string | undefined, agent: string) {
 export type Observation =
   | { kind: "session"; session: string; parent?: string }
   | { kind: "owner"; session: string; label: string; variant: string }
+  | { kind: "non-worker"; session: string }
   | { kind: "promotion"; session: string; to: NonNullable<ReturnType<typeof promotion>> }
   | { kind: "usage"; session: string; label: string; variant: string; cost: number | null;
       tokens: [number, number, number, number, number] | null }
+
+export function isWorker(agent: string) {
+  return ["worker-lite", "worker", "worker-hard"].includes(agent)
+}
 
 // Project only numeric accounting fields and fixed identifiers. Never infer a
 // handoff from sibling order, titles, prompts or the subagent tool payload.
@@ -141,9 +146,9 @@ export function measure(event: Event, sample?: Sample): Observation | undefined 
   switch (event.type) {
     case "session.step.started": {
       const { sessionID, agent } = event.data
-      if (["worker-lite", "worker", "worker-hard"].includes(agent))
-        return { kind: "owner", session: hash(sessionID), ...identity(event.data) }
-      return
+      if (!agent || agent === "?") return
+      if (isWorker(agent)) return { kind: "owner", session: hash(sessionID), ...identity(event.data) }
+      return { kind: "non-worker", session: hash(sessionID) }
     }
     case "session.created": {
       const { sessionID, parentID } = event.data

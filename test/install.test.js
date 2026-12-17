@@ -73,10 +73,11 @@ function resolveConfig(start, parent) {
   return info
 }
 
-test("effective workspace permissions protect env reads and bound worker-lite operations", t => {
+function effectiveWorkspace(t, prepare = noop) {
   const { root, parent } = workspace(t)
+  prepare(parent)
   install(root, noop)
-  const { permissions, agents } = resolveConfig(root, parent)
+  const { permissions, agents, commands } = resolveConfig(root, parent)
   // V2 matches whole resources, including slashes; the last matching rule wins.
   function matches(pattern, value) {
     const escaped = pattern.replace(/[.+^${}()|[\]\\]/g, "\\$&").replaceAll("*", ".*").replaceAll("?", ".")
@@ -86,6 +87,148 @@ test("effective workspace permissions protect env reads and bound worker-lite op
     const rules = [...permissions, ...agents[id]?.permissions ?? []]
     return rules.findLast(rule => matches(rule.action, action) && matches(rule.resource, resource))?.effect ?? "allow"
   }
+  const prompt = id => agents[id].system.replace(/\{file:([^}]+)\}/g, (_, file) => read(resolve(parent, file)).trim())
+  return { agents, commands, effect, parent, prompt }
+}
+
+test("linked workspace assigns the expected model and variant to every role", t => {
+  const { agents } = effectiveWorkspace(t)
+  const models = Object.fromEntries(Object.entries(agents).map(([id, agent]) => [id, agent.model]))
+  assert.deepEqual(models, {
+    explore: "opencode/muse-ember-1.1-free#low",
+    general: "opencode-go/deepseek-v4.1-flash#high",
+    compaction: "claude-agent/opus#high",
+    lead: "openai/gpt-6.3-astra#high",
+    orchestrator: "claude-agent/opus#high",
+    scout: "opencode/muse-ember-1.1-free#low",
+    qa: "opencode-go/deepseek-v4.1-flash#high",
+    reviewer: "claude-agent/opus#high",
+    "worker-lite": "opencode/muse-ember-1.1-free#high",
+    worker: "opencode-go/deepseek-v4.1-flash#high",
+    "worker-hard": "openai/gpt-6.3-astra#xhigh",
+  })
+})
+
+test("only lead and orchestrator can checkpoint or propose approved isolation", t => {
+  const { agents, commands, effect } = effectiveWorkspace(t)
+  for (const id of ["build", "plan", ...Object.keys(agents)]) {
+    const owner = ["lead", "orchestrator"].includes(id)
+    for (const action of ["list", "check", "save", "close"])
+      assert.equal(effect(id, "harness_checkpoint", `${action} /workspace/.agent/plans/p.md`), owner ? "allow" : "deny", id)
+    for (const action of ["list", "check", "create", "remove", "other"]) {
+      const expected = ["list", "check"].includes(action) ? "allow" : "ask"
+      assert.equal(effect(id, "harness_worktree", `${action} /workspace/app`), owner ? expected : "deny", id)
+    }
+  }
+  const resume = commands["harness-resume"], isolate = commands["harness-isolate"]
+  assert.equal(resume.agent, "lead")
+  assert.match(resume.template, /harness_checkpoint.*\$ARGUMENTS.*empty, list only.*check the plan and report.*only if the user explicitly asks/)
+  assert.equal(isolate.agent, "lead")
+  assert.match(isolate.template, /Repo: \[\$1\].*Task: \[\$2\].*Propose a harness_worktree.*Create only after explicit user approval/)
+})
+
+test("only coordinators may consult classify, with all safeguards in their prompts", t => {
+  const { agents, effect, prompt } = effectiveWorkspace(t)
+  for (const id of ["build", "plan", ...Object.keys(agents)]) {
+    const owner = id === "lead" || id === "orchestrator"
+    assert.equal(effect(id, "classify", "*"), owner ? "allow" : "deny", id)
+    const text = agents[id]?.system ? prompt(id) : ""
+    if (!owner) {
+      assert.doesNotMatch(text, /classify|jev-1\.14/i, id)
+      assert.ok(!agents[id]?.permissions?.some(p => p.action === "classify" && p.effect !== "deny"), id)
+      continue
+    }
+    assert.match(text, id === "lead" ? /`tools\.classify` only for ambiguous routing/
+      : /direct `classify` only for uncertain subtask comparisons or missed risks/)
+    assert.match(text, /`classify` is an optional second opinion only, with `model: "opencode-go\/jev-1\.14"`/, id)
+    assert.match(text, /Send only minimal abstract labels and questions, never secrets, private project data, user text, code or logs/, id)
+    assert.match(text, /Decide independently: never use scores to set outcomes, gates, permissions or escalations, skip required checks or add agents/, id)
+    assert.match(text, /If unavailable, slow or unsuccessful, proceed immediately without retry or substitution/, id)
+  }
+})
+
+test("composed prompts gate escalation, handoffs, resume and isolated writes", t => {
+  const { prompt } = effectiveWorkspace(t)
+  for (const id of ["worker-lite", "worker", "worker-hard"])
+    assert.match(prompt(id), /Report failing AC, error evidence.*Never repeat a failed approach.*BLOCKED/, id)
+  assert.match(prompt("lead"), /Tell the user.*failed\/unrun checks.*evidence for your own failures, never internal forms/)
+  assert.match(prompt("orchestrator"), /on resume use the specified existing plan/)
+  for (const id of ["lead", "orchestrator"]) {
+    const system = prompt(id)
+    assert.match(system, /GUARD: repeated failure.*only after the worker finishes.*one-tier.*BLOCKED stays blocked/)
+    assert.match(system, /one tier up \(lite → worker → hard\).*Stop at hard/)
+    assert.match(system, /Only for planned or long work, orchestrator owns `harness_checkpoint` in its plan.*before first edits or side effects, after milestones and before handoff.*Close/)
+    assert.match(system, /repo and worktree paths in `repos`.*workspace-relative/)
+    assert.match(system, /Resume only on explicit request.*Check first.*before writes.*shared root artifacts, each repo and each worktree separately.*HEAD, changed paths.*Verify unfinished effects; never replay/)
+    assert.match(system, /opt-in, never default.*harness_worktree.*one clean repo.*explicit user approval before creating/)
+    assert.match(system, /TASK the absolute worktree path as workdir and WRITE_SCOPE boundary/)
+    assert.match(system, /`create`'s handoff.*follow and relay it to every assignee, even on resume.*Stop if missing/)
+    assert.match(system, /Review the uncommitted diff there.*commit only on the isolated branch if the user agreed.*user merges.*Recheck the main checkout.*remove only with approval, never force/)
+    assert.match(system, /Missing tool: do not retry.*keep the plan by hand.*do not isolate/)
+  }
+})
+
+test("composed roles keep the forms they send, boundaries and independent checks", t => {
+  const { agents, prompt } = effectiveWorkspace(t)
+  for (const [id, agent] of Object.entries(agents)) {
+    if (!agent.system) continue
+    const system = prompt(id)
+    const headings = Array.from(system.matchAll(/^## ([A-Z_]+) </gm), m => m[1])
+    if (id === "lead" || id === "orchestrator") {
+      assert.deepEqual(headings, ["TASK", "DISCOVERY", "REVIEW", "ESCALATION", "RESULT"], id)
+      const task = system.split("## TASK ")[1].split("## DISCOVERY ")[0]
+      assert.match(task, /^- WRITE_SCOPE: <exclusive writable paths or NONE>$/m)
+      assert.match(task, /^- ACCEPTANCE:\n  - AC1: <one testable condition per ID>$/m)
+      assert.match(system, /Children inherit all limits; only narrow scope.*Only orchestrator maintains the plan/)
+      assert.match(system, /Keep worker, QA and reviewer sessions separate/)
+      assert.match(system, /One owner per task.*never parallel tiers/)
+      assert.match(system, /worker-lite: fixed local checks.*\n- worker: default.*\n- worker-hard: direct TASK/)
+      assert.match(system, /Only for ESCALATION.*after the owner finishes.*same child sessionID.*full escalation/)
+      assert.match(system, /Start an independent reviewer.*CHANGES_REQUIRED.*rerun affected checks.*INCONCLUSIVE.*Only PASS/)
+    } else if (id === "scout" || id === "reviewer") {
+      assert.deepEqual(headings, [id === "scout" ? "DISCOVERY_RESULT" : "REVIEW_RESULT"], id)
+      assert.match(system, id === "scout" ? /Never edit, run commands or transmit private project data/
+        : /Review independently without editing.*`git status --short` and `git diff --no-ext-diff --no-textconv HEAD` separately, exactly/)
+    } else {
+      assert.deepEqual(headings, ["RESULT"], id)
+      assert.match(system, /WRITE_SCOPE: Only listed paths are writable; READ_ONLY takes precedence.*NONE forbids edits/, id)
+      assert.match(system, /DONE requires all AC and required checks to pass.*BLOCKED.*partial results/, id)
+      if (id !== "qa") assert.match(system, /preserve original baseline, ID, scope and criteria.*rerun affected checks/, id)
+    }
+  }
+})
+
+test("round omission needs the new tool description, not just an optional schema field", t => {
+  const { agents, prompt } = effectiveWorkspace(t)
+  for (const [id, agent] of Object.entries(agents)) {
+    if (!agent.system) continue
+    const text = prompt(id)
+    const owner = id === "lead" || id === "orchestrator"
+    const checks = id === "qa" || id === "reviewer"
+    assert.equal(text.match(/Omitted rounds are assigned\./g)?.length ?? 0, owner || checks ? 1 : 0, id)
+    if (owner || checks) {
+      assert.match(text, /In a new message omission means a new round even for a repeated verdict/, id)
+      assert.match(text, /Specify rounds when they matter, especially for combined (reviews|checks) at different rounds/, id)
+      assert.match(text, /Labels never block a verdict/, id)
+    }
+    if (owner) {
+      assert.match(text, /original worker sessionID as `task_id` through fixes and escalations.*only covered IDs as OUTCOME_TASK to QA\/reviewer/)
+      assert.match(text, /Rework\/QA\/review: omit `round`\/ROUND only if the `harness_outcome` description says “Omitted rounds are assigned\.” Otherwise pass `round` for rework, ROUND to QA\/reviewer \(advance per task and kind from 1\)/)
+      assert.match(text, /"rework".*only when sending implementation back for correction/)
+      assert.match(text, /fresh-session escalation.*replacement starts.*"escalated".*`next_session_id`.*each hop in order before checks/)
+    } else if (checks) {
+      assert.match(text, /`harness_outcome`.*supplied OUTCOME_TASK covered.*original worker sessionID as `task_id`, supplied ROUND as `round`/)
+      assert.match(text, /Omit `round` only if the tool description says “Omitted rounds are assigned\.” Otherwise require ROUND/)
+      assert.match(text, /Skip missing IDs; never retry or delay/)
+    } else assert.doesNotMatch(text, /harness_outcome|OUTCOME_TASK|ROUND/)
+  }
+  assert.match(prompt("orchestrator"), /OWNERS \(original worker sessionID and verification evidence per task\)/)
+  assert.match(prompt("lead"), /once per settled worker task, including each in OWNERS.*all AC and required checks\/review/)
+  assert.match(prompt("reviewer"), /Attribute findings only to affected tasks/)
+})
+
+test("effective workspace permissions protect env reads and bound worker-lite operations", t => {
+  const { agents, effect, parent } = effectiveWorkspace(t)
   for (const id of ["build", "plan", ...Object.keys(agents)]) {
     assert.equal(effect(id, "harness_outcome", "*"),
       ["lead", "orchestrator", "qa", "reviewer"].includes(id) ? "allow" : "deny", id)
@@ -109,7 +252,102 @@ test("effective workspace permissions protect env reads and bound worker-lite op
     assert.equal(lite(action, "worker"), "deny")
   assert.equal(effect("worker", "edit", "src/main.ts"), "allow")
   assert.equal(effect("worker", "shell", "git push origin main"), "ask")
-  assert.equal(effect("lead", "edit", "src/main.ts"), "deny")
+  assert.equal(effect("lead", "edit", "src/main.ts"), "allow")
+})
+
+test("installed roles have soft context budgets without sacrificing evidence or required review", t => {
+  const { agents, prompt } = effectiveWorkspace(t)
+  const budgets = {
+    lead: /Budget: 20 lines per delegation/,
+    orchestrator: /Budget: 15 lines per child brief, 30 per integrated RESULT/,
+    scout: /Budget: 60 lines per read, 15 steps/,
+    qa: /Budget: 2 lines per scenario, 8 log lines per failed check/,
+    reviewer: /Budget: 4 lines per finding; report all material findings/,
+    "worker-lite": /Budget: 8 log lines per check in RESULT, 15 steps/,
+    worker: /Budget: start with 100 lines per read/,
+    "worker-hard": /Budget: 25 lines per RESULT/,
+  }
+  for (const [id, budget] of Object.entries(budgets)) {
+    const system = prompt(id)
+    assert.match(system, budget, id)
+    assert.match(system, /Budgets are soft; configured `steps` and permissions are enforced.*targeted ranges on demand/, id)
+    assert.match(system, /Even over budget, never omit AC status or evidence.*exact errors needed for diagnosis.*safety and scope.*failures.*verification gaps.*reads needed for correctness/, id)
+    assert.match(system, /Never truncate blindly.*omissions and full output location/, id)
+  }
+  const workerOnly = /^For `worker` only \(not `worker-lite` or `worker-hard`\): 20 lines per RESULT, 8 log lines per check\.$/m
+  assert.match(prompt("worker"), workerOnly)
+  for (const id of ["worker-lite", "worker-hard"]) {
+    const applicable = prompt(id).replace(workerOnly, "")
+    assert.deepEqual(applicable.match(/\d+ (?:lines per RESULT|log lines per check)/g),
+      [id === "worker-lite" ? "8 log lines per check" : "25 lines per RESULT"], id)
+  }
+  for (const id of ["scout", "worker-lite"]) assert.equal(agents[id].steps, 30)
+  for (const id of ["lead", "orchestrator", "worker-lite", "worker", "worker-hard", "qa"]) {
+    assert.match(prompt(id), /Only listed paths are writable; READ_ONLY takes precedence/)
+    assert.match(prompt(id), /each original AC id.*PASS \| FAIL \| UNVERIFIED.*check reference or reason/)
+  }
+  for (const id of ["lead", "orchestrator"]) {
+    assert.match(prompt(id), /Require independent final review for security, auth, payments, personal data, migrations, concurrency, infrastructure, cross-service contracts and large refactors/)
+    assert.match(prompt(id), /Only PASS satisfies required review/)
+  }
+  assert.match(prompt("reviewer"), /Never approve unseen changes/)
+})
+
+test("installation leaves local knowledge intact and prompts point to it only on demand", t => {
+  const dir = ".agent/knowledge"
+  const index = "[local fixture index](topic.md)"
+  const topic = "local fixture details"
+  const { agents, parent, prompt } = effectiveWorkspace(t, base => {
+    write(join(base, dir, "INDEX.md"), index)
+    write(join(base, dir, "topic.md"), topic)
+  })
+  assert.deepEqual(readdirSync(join(parent, dir)).sort(), ["INDEX.md", "topic.md"])
+  assert.equal(read(join(parent, dir, "INDEX.md")), index)
+  assert.equal(read(join(parent, dir, "topic.md")), topic)
+  for (const [id, agent] of Object.entries(agents)) {
+    if (!agent.system) continue
+    assert.doesNotMatch(agent.system, /knowledge\//, id)
+    const system = prompt(id)
+    assert.doesNotMatch(system, /\{file:[^}]*knowledge\/|local fixture (index|details)/, id)
+    assert.match(system, /Only for cross-repo or unfamiliar project facts.*workspace-root `\.agent\/knowledge\/INDEX\.md` first, then only the relevant linked file/, id)
+    assert.match(system, /absent, unreachable, stale or contradicted by code.*use code without asking or retrying.*Mention staleness only if relevant/, id)
+  }
+})
+
+test("both coordinators route targeted QA before review and bound follow-ups", t => {
+  const { effect, prompt } = effectiveWorkspace(t)
+  for (const id of ["lead", "orchestrator"]) {
+    assert.equal(effect(id, "subagent", "qa"), "allow", id)
+    const routing = prompt(id).split("### Independent verification")[1]?.split("### Review")[0]
+    assert.match(routing, /After writes.*before final review.*send qa.*explicit independent test.*high-risk.*unresolved runtime/)
+    assert.match(routing, /material behavior changes.*evidence misses.*negative.*boundary.*regression.*Skip routine duplicate/)
+    assert.match(routing, /WRITE_SCOPE: NONE.*per AC.*expected behavior.*test evidence.*scenarios/)
+    assert.match(routing, /failures and coverage gaps separately.*implementation owner.*fixes or test additions.*in scope/)
+    assert.match(routing, /same qa session once.*affected checks only.*unchanged blockers without retrying/)
+    assert.match(routing, /results and gaps to reviewer.*does not replace required review/)
+  }
+})
+
+test("DeepSeek QA requires scenario evidence with edits, web tools and arbitrary shell denied", t => {
+  const { agents, effect, prompt } = effectiveWorkspace(t)
+  assert.equal(agents.qa.model, "opencode-go/deepseek-v4.1-flash#high")
+  assert.equal(agents.qa.mode, "subagent")
+  assert.equal(effect("qa", "edit", "test/example.test.js"), "deny")
+  for (const action of ["subagent", "webfetch", "websearch", "external_directory", "any_mcp_tool"])
+    assert.equal(effect("qa", action, "worker"), "deny", action)
+  for (const cmd of ["npm install", "npm test", "node script.js", "node_modules/.bin/vitest run -u", "git reset --hard"])
+    assert.equal(effect("qa", "shell", cmd), "deny", cmd)
+  const system = prompt("qa")
+  const commands = Array.from(system.matchAll(/`((?:git |node_modules\/|\.venv\/|go |pnpm |yarn )[^`]+)`/g), m => m[1])
+  for (const cmd of commands) assert.equal(effect("qa", "shell", cmd), "allow", cmd)
+  assert.deepEqual(agents.qa.permissions.filter(p => p.action === "shell" && p.effect === "allow")
+    .map(p => p.resource).sort(), [...commands, "git diff --check"].sort())
+  assert.match(system, /WRITE_SCOPE: NONE.*Never write tests, fix code.*install dependencies.*Do not use live or external services or credentials/)
+  assert.match(system, /each AC.*normal behavior.*boundary or error.*regressions/)
+  assert.match(system, /each scenario.*AC ID.*expected vs observed.*test file\/case.*check ID/)
+  assert.match(system, /Separate executed evidence from static inference.*Never invent evidence/)
+  assert.match(system, /FAIL only for an observed mismatch.*UNVERIFIED.*missing tests or dependencies.*unsafe checks.*PASS requires evidence/)
+  assert.match(system, /each supplied OUTCOME_TASK.*task_id.*round.*`failed`.*AC mismatch on that task.*`verified`.*`unverified`/)
 })
 
 test("dry run is read-only; linked workspace survives relocation, including clone and config descendants", t => {

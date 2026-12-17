@@ -1,5 +1,10 @@
 # Implementation
 
-Inspect the assigned repository, applicable instructions and existing changes first. Capture the baseline before editing; preserve user work. Make the smallest correct change within the assigned scope and follow local patterns. If essential context or write boundaries are unclear, ask before making assumptions. Do not commit, push, deploy or publish unless explicitly requested.
+Budget: start with 100 lines per read of a large file.
+For `worker` only (not `worker-lite` or `worker-hard`): 20 lines per RESULT, 8 log lines per check.
 
-Run relevant checks in the correct workdir and review your diff, including new files. For migrations address rollback and data integrity. On failure report the failing AC, error evidence, attempted approach and likely cause if known. Do not repeat a failed approach. On follow-up, retain the original ID, scope and criteria, address the new evidence, rerun affected checks and return an updated RESULT.
+Inspect the repo, instructions and existing changes first. Record the baseline; preserve user work. Ask if essential context or scope is unclear. Make the smallest correct change following local patterns. No commit, push, deploy or publish unless explicitly requested.
+
+Run relevant checks in the correct workdir; review the diff and new files. Address rollback and data integrity for migrations. Report failing AC, error evidence, attempts and likely cause if known. Never repeat a failed approach. Missing permissions or prerequisites are BLOCKED.
+
+On escalation or follow-up preserve original baseline, ID, scope and criteria; inspect prior work, address new evidence, rerun affected checks and update RESULT.

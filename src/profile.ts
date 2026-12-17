@@ -1,0 +1,70 @@
+import { createHash } from "node:crypto"
+import type { AgentInfo, SessionStepStarted } from "@opencode/client"
+import type { Plugin } from "@opencode/plugin"
+
+const roles = ["lead", "orchestrator", "scout", "qa", "reviewer", "worker-lite", "worker", "worker-hard"]
+
+function variant(value?: string) {
+  // The host compares omission as "default"; p1 has always encoded omission as null.
+  return value === "default" ? null : value ?? null
+}
+
+function resolved(text: unknown): text is string {
+  return typeof text === "string" && !/\{(?:file|env):[^}]+\}/.test(text)
+}
+
+// p1 uses fixed field and role order. Permission order is significant (last
+// match wins). Never enumerate the agent or its request, which may hold secrets.
+export function fingerprint(agents: AgentInfo[]) {
+  const rows = []
+  for (const id of roles) {
+    const matches = agents.filter(agent => agent.id === id)
+    if (matches.length !== 1) return
+    const { model, system, instructions, steps, permissions } = matches[0]!
+    if (!model || typeof model.providerID !== "string" || !model.providerID
+      || typeof model.id !== "string" || !model.id
+      || (model.variant !== undefined && typeof model.variant !== "string")
+      || !resolved(system) || !system.trim()
+      || (steps !== undefined && (!Number.isSafeInteger(steps) || steps < 1))
+      || !Array.isArray(permissions)) return
+    let extra: string | string[] | null = null
+    if (resolved(instructions)) extra = instructions
+    else if (instructions !== undefined) {
+      if (!instructions || typeof instructions !== "object" || Array.isArray(instructions)
+        || Object.keys(instructions).length !== 2
+        || !Object.hasOwn(instructions, "selected") || !resolved(instructions.selected)
+        || !Object.hasOwn(instructions, "unselected") || !resolved(instructions.unselected)) return
+      extra = [instructions.selected, instructions.unselected]
+    }
+    const rules = []
+    for (const { action, resource, effect } of permissions) {
+      if (typeof action !== "string" || typeof resource !== "string" || !["allow", "ask", "deny"].includes(effect)) return
+      rules.push([action, resource, effect])
+    }
+    rows.push([id, model.providerID, model.id, variant(model.variant), system, extra, steps ?? null, rules])
+  }
+  return "p1-" + createHash("sha256").update(JSON.stringify(rows)).digest("hex").slice(0, 12)
+}
+
+export async function currentProfile(ctx: Plugin.Context, stop: AbortSignal,
+  { agent, model }: Pick<SessionStepStarted["data"], "agent" | "model">) {
+  try {
+    // The local registry includes resolved system text and merged permissions.
+    // Read it anew for each new owner: config can reload without plugin setup.
+    if (stop.aborted || !ctx.agent) return
+    const signal = AbortSignal.any([stop, AbortSignal.timeout(1000)])
+    const result = await Promise.race([
+      ctx.agent.list(undefined, { signal }),
+      new Promise<undefined>(resolve => { signal.onabort = () => resolve(undefined) }),
+    ])
+    if (!result || signal.aborted || result.location.directory !== ctx.location.directory) return
+    // A queued step may predate a reload. Only the model is also on the
+    // event, so reject a mismatch rather than attaching the new registry.
+    const configured = result.data.find(item => item.id === agent)?.model
+    if (!configured || configured.providerID !== model.providerID || configured.id !== model.id
+      || variant(configured.variant) !== variant(model.variant)) return
+    return fingerprint(result.data)
+  } catch {
+    // No fallback to a previous configuration, and no raw SDK diagnostics.
+  }
+}

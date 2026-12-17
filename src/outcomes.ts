@@ -8,6 +8,7 @@ const allowed = new Map([
   ["qa", ["verified", "failed", "unverified"]],
 ])
 const sessionPattern = /^ses_[A-Za-z0-9_-]{1,128}$/
+export const validID = (id: unknown): id is string => typeof id === "string" && sessionPattern.test(id)
 export const outcomeInput = {
   type: "object",
   properties: {
@@ -21,17 +22,19 @@ export const outcomeInput = {
 }
 
 // Never trust a caller-supplied identity, model, metric, message or timestamp.
-export function parseOutcome(input: unknown, role: string, sessionID: string) {
+export function parseOutcome(input: unknown, role: string, sessionID: string, messageID: string) {
   if (!input || typeof input !== "object" || Object.keys(input).some(k => !Object.hasOwn(outcomeInput.properties, k))) return
-  const { task_id, status, round = 1, next_session_id } = input as Record<string, unknown>
-  const validID = (id: unknown): id is string => typeof id === "string" && sessionPattern.test(id)
+  const { task_id, status, round, next_session_id } = input as Record<string, unknown>
   if (!validID(task_id) || typeof status !== "string" || !allowed.get(role)?.includes(status)
-    || typeof round !== "number" || !Number.isInteger(round) || round < 1 || round > 999) return
+    || (round !== undefined && (typeof round !== "number" || !Number.isInteger(round) || round < 1 || round > 999))) return
   if (status === "escalated" ? !validID(next_session_id) : next_session_id !== undefined) return
   const kind = status === "escalated" || status === "rework" ? status : role
-  if ((kind === "lead" || kind === "escalated") && round !== 1) return
+  const single = kind === "lead" || kind === "escalated"
+  if (single && round !== undefined && round !== 1) return
   return {
-    task: hash(task_id), actor: hash(sessionID), role, status, kind, round,
+    task: hash(task_id), actor: hash(sessionID), role, status, kind, round: single ? 1 : round,
+    // Calls in one assistant step share messageID; a resumed check gets a fresh one.
+    run: !single && typeof messageID === "string" && messageID ? hash(sessionID, messageID) : undefined,
     next: validID(next_session_id) ? hash(next_session_id) : undefined,
   }
 }
@@ -50,6 +53,27 @@ export const outcomeSchema = `
     PRIMARY KEY(scope, task, kind, round),
     FOREIGN KEY(scope, task) REFERENCES task_owners(scope, session) ON DELETE CASCADE
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS task_runs (
+    scope TEXT NOT NULL, task TEXT NOT NULL, kind TEXT NOT NULL, run TEXT NOT NULL, round INTEGER NOT NULL,
+    PRIMARY KEY(scope, task, kind, run),
+    FOREIGN KEY(scope, task, kind, round) REFERENCES task_marks(scope, task, kind, round) ON DELETE CASCADE
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS task_profiles (
+    scope TEXT NOT NULL, session TEXT NOT NULL, profile TEXT NOT NULL,
+    PRIMARY KEY(scope, session),
+    FOREIGN KEY(scope, session) REFERENCES task_owners(scope, session) ON DELETE CASCADE
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS pending_escalations (
+    scope TEXT NOT NULL, task TEXT NOT NULL, target TEXT NOT NULL, actor TEXT NOT NULL,
+    PRIMARY KEY(scope, task), UNIQUE(scope, target),
+    FOREIGN KEY(scope, task) REFERENCES task_owners(scope, session) ON DELETE CASCADE,
+    FOREIGN KEY(scope, target) REFERENCES usage_sessions(scope, session) ON DELETE CASCADE
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS non_worker_starts (
+    scope TEXT NOT NULL, session TEXT NOT NULL,
+    PRIMARY KEY(scope, session),
+    FOREIGN KEY(scope, session) REFERENCES usage_sessions(scope, session) ON DELETE CASCADE
+  ) WITHOUT ROWID;
 `
 
 type Owner = {
@@ -57,12 +81,14 @@ type Owner = {
   previous: string | null; label: string; last_agent: string; started: number
 }
 export type Task = {
-  session: string; previous: string | null; label: string; variant: string
+  session: string; previous: string | null; label: string; variant: string; profile: string | null
   final: string | null; reworks: number; reviews: number; rejected: number; inconclusive: number
   verified: number; failed: number; unverified: number
 }
 
-export function outcomeHistory(db: DatabaseSync) {
+type Promote = (scope: string, session: string, to: NonNullable<ReturnType<typeof promotion>>, at?: number) => void
+
+export function outcomeHistory(db: DatabaseSync, promote: Promote) {
   const observe = db.prepare(`
     INSERT INTO task_owners(scope,session,label,variant,started,latest,last_agent) VALUES (?,?,?,?,?,?,?)
     ON CONFLICT(scope,session) DO UPDATE SET
@@ -80,15 +106,40 @@ export function outcomeHistory(db: DatabaseSync) {
     WHERE o.scope=? AND o.session=?
   `)
   const parent = db.prepare("SELECT parent FROM usage_sessions WHERE scope=? AND session=?")
+  // A second subscriber can prune this tree or extend its time range
+  // while the registry is being read. Never resurrect an expired owner.
+  const profile = db.prepare(`
+    INSERT OR IGNORE INTO task_profiles(scope,session,profile)
+    SELECT scope,session,? FROM task_owners WHERE scope=? AND session=? AND ? BETWEEN started AND latest
+  `)
   const successor = db.prepare("SELECT session FROM task_owners WHERE scope=? AND previous=?")
   const link = db.prepare("UPDATE task_owners SET previous=? WHERE scope=? AND session=?")
+  const pending = db.prepare("SELECT target,actor FROM pending_escalations WHERE scope=? AND task=?")
+  const hold = db.prepare("INSERT OR IGNORE INTO pending_escalations(scope,task,target,actor) VALUES (?,?,?,?)")
+  const move = db.prepare("UPDATE OR IGNORE pending_escalations SET target=?,actor=? WHERE scope=? AND task=?")
+  const take = db.prepare("DELETE FROM pending_escalations WHERE scope=? AND target=? RETURNING task,actor")
+  // A non-worker start has no usage event yet. Remember it across subscribers
+  // and reloads without creating or touching the session or disqualifying an existing owner.
+  const note = db.prepare(`
+    INSERT OR IGNORE INTO non_worker_starts(scope,session)
+    SELECT s.scope,s.session FROM usage_sessions s LEFT JOIN task_owners o USING(scope,session)
+    WHERE s.scope=? AND s.session=? AND s.parent IS NOT NULL AND o.session IS NULL
+  `)
+  const nonWorker = db.prepare("SELECT 1 FROM non_worker_starts WHERE scope=? AND session=?")
+  // Older databases only have paired step labels. A missing start ("?") is not evidence of a role.
+  const labeled = db.prepare(`
+    SELECT 1 FROM usage_events WHERE scope=? AND session=? AND promotion='' AND label NOT IN ('','?') LIMIT 1
+  `)
   const marked = db.prepare("SELECT 1 FROM task_marks WHERE scope=? AND task=?")
   const put = db.prepare(`
     INSERT OR IGNORE INTO task_marks(scope,task,kind,round,actor,role,status) VALUES (?,?,?,?,?,?,?)
   `)
   const existing = db.prepare("SELECT status FROM task_marks WHERE scope=? AND task=? AND kind=? AND round=?")
+  const assigned = db.prepare("SELECT round FROM task_runs WHERE scope=? AND task=? AND kind=? AND run=?")
+  const allocate = db.prepare("SELECT coalesce(max(round),0)+1 AS n FROM task_marks WHERE scope=? AND task=? AND kind=?")
+  const remember = db.prepare("INSERT OR IGNORE INTO task_runs(scope,task,kind,run,round) VALUES (?,?,?,?,?)")
   const list = db.prepare(`
-    SELECT o.session, o.previous, o.label, o.variant,
+    SELECT o.session, o.previous, o.label, o.variant, p.profile,
       max(CASE WHEN m.kind='lead' THEN m.status END) AS final,
       count(*) FILTER (WHERE m.kind='rework') AS reworks,
       count(*) FILTER (WHERE m.status IN ('pass','changes_required')) AS reviews,
@@ -98,46 +149,87 @@ export function outcomeHistory(db: DatabaseSync) {
       count(*) FILTER (WHERE m.kind='qa' AND m.status='failed') AS failed,
       count(*) FILTER (WHERE m.status='unverified') AS unverified
     FROM task_owners o LEFT JOIN task_marks m ON o.scope=m.scope AND o.session=m.task
+    LEFT JOIN task_profiles p ON o.scope=p.scope AND o.session=p.session
     WHERE o.scope=? GROUP BY o.session
   `)
+
+  function escalate(scope: string, task: string, actor: string, next: string, resolvedAt?: number) {
+    const work = owner.get(scope, task) as Owner | undefined
+    if (!work || work.previous || actor !== work.parent || next === task) return false
+    const target = owner.get(scope, next) as Owner | undefined
+    if ((target ?? parent.get(scope, next))?.parent !== actor || marked.get(scope, next)) return false
+    if (nonWorker.get(scope, next) || (!target && labeled.get(scope, next))) return false
+    let source = work
+    // A fresh-session handoff must extend the current chain, never merge
+    // unrelated trees or count an in-place switch twice.
+    for (let hop = 0; hop < 2; hop++) {
+      const child = successor.get(scope, source.session)?.session
+      if (!child) break
+      if (child === next) return true
+      if (hop === 1) return false
+      source = owner.get(scope, String(child)) as Owner
+    }
+    const held = pending.get(scope, task) as { target: string; actor: string } | undefined
+    if (held?.target === next) return held.actor === actor
+    if (held && owner.get(scope, held.target)) return false
+    if (target?.previous || successor.get(scope, next) || pending.get(scope, next)) return false
+    // Test the final at call time, not again when a previously accepted hop resolves.
+    if (resolvedAt === undefined && existing.get(scope, task, "lead", 1)) return false
+    if (!target) {
+      if (source.last_agent === "worker-hard") return false
+      // A target reserved by another task must leave both reservations intact.
+      return (held ? move.run(next, actor, scope, task) : hold.run(scope, task, next, actor)).changes === 1
+    }
+    const to = promotion(source.last_agent, target.label.split(" ")[0]!)
+    if (!to || target.started < source.started) return false
+    if (held) take.all(scope, held.target)
+    link.run(source.session, scope, next)
+    promote(scope, next, to, resolvedAt)
+    return true
+  }
+
   return {
-    observe(scope: string, at: number, row: Extract<Observation, { kind: "owner" }>) {
-      observe.run(scope, row.session, row.label, row.variant, at, at, row.label.split(" ")[0]!)
+    nonWorker(scope: string, session: string) {
+      if (note.run(scope, session).changes) take.all(scope, session)
     },
-    record(scope: string, mark: Outcome, promote: (next: string, to: NonNullable<ReturnType<typeof promotion>>) => void) {
-      const { task, actor, role, kind, round, status, next } = mark
+    observe(scope: string, at: number, row: Extract<Observation, { kind: "owner" }>) {
+      // First observed, not lowest event timestamp. A late step may correct
+      // the label but cannot recreate a historical configuration.
+      const first = !owner.get(scope, row.session)
+      observe.run(scope, row.session, row.label, row.variant, at, at, row.label.split(" ")[0]!)
+      if (first) {
+        // Consume even an invalid reservation, atomically with the first owner.
+        const [held] = take.all(scope, row.session) as { task: string; actor: string }[]
+        if (held) escalate(scope, held.task, held.actor, row.session, at)
+      }
+      return first
+    },
+    profile(scope: string, session: string, at: number, id: string) {
+      profile.run(id, scope, session, at)
+    },
+    record(scope: string, mark: Outcome) {
+      const { task, actor, role, kind, run, status, next } = mark
+      if (next) return escalate(scope, task, actor, next) ? undefined : "invalid escalation"
       const work = owner.get(scope, task) as Owner | undefined
-      if (!work?.parent || work.previous) return false
-      // Only the assigning parent may link sibling sessions or report rework.
+      if (!work?.parent || work.previous) return "unknown or non-original task"
+      // Only the assigning parent may report rework.
       // A lead can finalize its own children and the orchestrator's children.
-      if (kind === "escalated" || kind === "rework") {
-        if (actor !== work.parent) return false
+      if (kind === "rework") {
+        if (actor !== work.parent) return "wrong parent"
       } else {
         const controller = role === "lead" ? actor : parent.get(scope, actor)?.parent
-        if (!controller || (controller !== work.parent && controller !== work.grandparent)) return false
+        if (!controller || (controller !== work.parent && controller !== work.grandparent)) return "wrong parent"
       }
-      if (next) {
-        const target = owner.get(scope, next) as Owner | undefined
-        if (!target || target.parent !== work.parent || marked.get(scope, next)) return false
-        let source = work
-        // A fresh-session handoff must extend the current chain, never merge
-        // unrelated trees or count an in-place switch twice.
-        for (let hop = 0; hop < 2; hop++) {
-          const child = successor.get(scope, source.session)?.session
-          if (!child) break
-          if (child === next) return true
-          if (hop === 1) return false
-          source = owner.get(scope, String(child)) as Owner
-        }
-        const to = promotion(source.last_agent, target.label.split(" ")[0]!)
-        if (!to || target.previous || next === task || successor.get(scope, next)
-          || target.started < source.started || existing.get(scope, task, "lead", 1)) return false
-        link.run(source.session, scope, next)
-        promote(next, to)
-        return true
+      // BEGIN IMMEDIATE in history.record serializes the lookup and both inserts.
+      // Explicit rounds bypass allocation, including multiple rounds in one message.
+      let round = mark.round
+      if (round === undefined) {
+        if (!run) return "missing message ID"
+        round = Number(assigned.get(scope, task, kind, run)?.round ?? allocate.get(scope, task, kind)!.n)
       }
-      put.run(scope, task, kind, round, actor, role, status)
-      return existing.get(scope, task, kind, round)?.status === status
+      const added = put.run(scope, task, kind, round, actor, role, status).changes
+      if (added && run) remember.run(scope, task, kind, run, round)
+      if (!added && existing.get(scope, task, kind, round)?.status !== status) return "round already labeled"
     },
     read(scope: string) {
       return (list.all(scope) as Task[]).filter(row => typeof row.label === "string" && validLabel(row.label)

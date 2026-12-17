@@ -1,18 +1,30 @@
 ## TASK <id> → <assignee>
 
-- GOAL: <one short line: desired outcome only>
-- CONTEXT: <workdir or target; relevant environment as key: value lines>
-- KNOWN_FACTS?: <confirmed observations, exact errors or prior findings>
+- GOAL: <outcome>
+- CONTEXT: <workdir/target; environment>
+- KNOWN_FACTS?: <facts, exact errors>
 - WRITE_SCOPE: <exclusive writable paths or NONE>
 - READ_ONLY?: <protected paths>
-- OUTCOME_TASK?: <for QA only: original worker sessionID(s) and ROUND per task>
-- CONSTRAINTS?: <decisions, dependencies or other limits>
-- ALLOWED_ACTIONS?: <explicitly authorized side effects>
+- OUTCOME_TASK?: <QA only>
+- CONSTRAINTS?: <decisions, dependencies, limits>
+- ALLOWED_ACTIONS?: <approved side effects>
 - ACCEPTANCE:
-  - AC1: <one independently testable condition>
-  - AC2: <next condition, if any>
+  - AC1: <one testable condition per ID>
 - VERIFY:
   - <AC id(s)>: <check and expected evidence>
-- RETURN?: <extra deliverables beyond RESULT>
+- RETURN?: <extras beyond RESULT>
 
-Return RESULT for this ID. Only listed paths are writable; READ_ONLY takes precedence. Child assignments inherit all limits and may only narrow scope. Only orchestrator maintains the plan.
+## DISCOVERY <id> → scout
+
+- QUESTION: <unknown and decision>
+- SCOPE: <repos, paths or public sources; limits>
+- FOCUS?: <facts/sources>
+
+## REVIEW <id> → reviewer
+
+- SCOPE: <repos, changed/new paths or review target>
+- BASELINE: <initial state, prior edits, scoped diff if needed>
+- ACCEPTANCE: <original AC IDs and requirements or review criteria>
+- EVIDENCE: <checks, results and gaps or unavailable>
+- OUTCOME_TASK?: <covered tasks>
+- FOCUS?: <risks or prior findings>
