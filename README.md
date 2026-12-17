@@ -9,7 +9,7 @@ OpenCode V2.5.1용 **멀티 에이전트 설정**(`config/`)과 **작업 지원�
 
 **개별 모델의 점수보다 팀이 작업을 얼마나 정확하고 빠르게 끝내는지가 중요합니다.** 저비용 모델이 구현을 넓게 맡고, 고성능 모델은 어려운 판단과 검토에 집중합니다.
 
-1. **독립적인 작업은 병렬로 진행합니다.** 서로의 결과를 기다릴 필요가 없고 수정 범위가 겹치지 않으면 DeepSeek 작업자에게 나눠 맡깁니다. 같은 코드를 고쳐야 한다면 한 명이 맡습니다.
+1. **독립적인 작업은 병렬로 진행합니다.** 서로의 결과를 기다릴 필요가 없고 수정 범위가 겹치지 않으면 작업자에게 나눠 맡깁니다. 같은 코드를 고쳐야 한다면 한 명이 맡습니다.
 2. **작업에 맞는 모델을 쓰고 불필요한 위임은 줄입니다.** Astra는 최종 판단과 난제 해결, Opus는 복잡한 작업의 분해와 독립 리뷰, Ember는 탐색과 단순 검사를 맡습니다. 작업 배정이나 위험 판단이 애매할 때만 JEV의 분류를 참고합니다.
 3. **작업자의 실수를 검증 과정에서 잡습니다.** 먼저 완료 조건을 정하고 테스트로 실제 동작을 확인합니다. 구현 담당자가 일상 검사를 실행하고, 독립 실행이 필요하면 변경을 구현하지 않은 별도 검증 작업자 세션에 맡기며, 위험도가 높은 변경은 독립 리뷰를 거칩니다.
 4. **반복 규칙은 플러그인으로 옮깁니다.** 실패 횟수 집계와 검증 회차 관리처럼 코드로 처리할 수 있는 일은 모델이 기억할 필요가 없게 합니다. 실패 원인과 대응 방법은 모델이 판단합니다.
@@ -38,16 +38,18 @@ cd workspace/opencode-harness
 # 1. 교체 대상 미리 확인 (읽기 전용)
 node scripts/install.mjs --check
 
-# 2. 이 clone을 쓰는 모든 OpenCode 서버·호스트를 중지한 뒤 설치 (기존 설정은 백업 후 교체)
-npm run setup
+# 2. 기존 설정을 백업하고 하네스 + 코드 탐색 도구 설치 (Git, uv, Go 프로젝트는 Go 필요)
+npm run setup:all
+# 3. 등록 경로·실행 파일 점검
+npm run check:tools
 ```
 
 > **기존 설치 업데이트**: 링크된 설정과 프롬프트는 새 플러그인을 활성화하기 전에도 반영됩니다. 명령이 보여도 도구가 없을 수 있습니다. 플러그인 변경은 위처럼 모든 호스트를 중지하고 `npm run setup` 후 다시 열어야 적용됩니다. 도구가 없으면 호출을 반복하지 않고 각 역할의 기존 Git 명령을 사용하며, 계획만 수동으로 관리하고 격리는 시작하지 않습니다.
 
 ### 적용 확인
-1. `node scripts/install.mjs --check`에서 15개 대상이 모두 `unchanged`인지 확인합니다.
+1. `node scripts/install.mjs --check`에서 16개 대상이 모두 `unchanged`인지 확인합니다.
 2. **`workspace/` 루트**에서 OpenCode TUI를 엽니다. 다른 디렉터리에서 세션을 열면 통계가 나뉩니다.
-3. 새 세션의 기본 에이전트가 **`lead`**인지 확인하고 **`/harness-stats`**로 통계를 엽니다. *(처음엔 0건이 정상)*
+3. 에이전트 선택기에서 **`lead`**(기본, 위임 중심) 또는 **`solo`**(직접 개발)를 선택합니다. 기존 세션은 별도로 선택한 모델이 유지될 수 있습니다. **`/harness-stats`**에서 사용량을 확인합니다.
 4. 실제 적용 권한은 작업 위치에서 `opencode debug agents`로 확인할 수 있습니다.
 
 ---
@@ -138,7 +140,7 @@ npm run setup
 | `harness_diff` | 한 저장소의 요약과 선택적 패치. 모드 `staged`·`unstaged`·`combined`(기본, 안전한 미추적 파일 포함). 패치 요청 시 호출자의 `read` 권한을 따르며 `next`를 `cursor`로 넘겨 페이지를 이어서 읽음 |
 | `harness_changes` | `capture`로 메모리 기준선을 저장하고 ID를 반환, `compare`로 비교. 기준선에 캡처된 저장소만 비교하며 나중에 생긴 체크아웃·worktree는 포함하지 않음. 변경이 누구에게서 왔는지 귀속하지 않음 |
 
-**권한**: 네 도구는 전역 차단이며 `lead`, `orchestrator`, `scout`, `worker-lite`, `worker`, `worker-hard`, `reviewer`에게만 허용됩니다. 권한 resource는 `harness_repos`·`harness_status`가 절대 워크스페이스 루트, `harness_diff`가 `<mode> <절대 저장소 경로>`, `harness_changes`가 `<capture|compare> <절대 루트>`입니다. 셸·편집·읽기 권한 규칙은 넓어지지 않습니다.
+**권한**: 네 도구는 전역 차단이며 `lead`, `solo`, `orchestrator`, `scout`, `worker-lite`, `worker`, `worker-hard`, `reviewer`에게만 허용됩니다. 권한 resource는 `harness_repos`·`harness_status`가 절대 워크스페이스 루트, `harness_diff`가 `<mode> <절대 저장소 경로>`, `harness_changes`가 `<capture|compare> <절대 루트>`입니다. 셸·편집·읽기 권한 규칙은 넓어지지 않습니다.
 
 **한계**:
 - 탐색 깊이 8, 저장소 32개, 호출당 12초, Git 명령당 3초/4 MiB, 나열 파일 64개. 패치는 파일 한쪽당 128 KiB, 페이지 8,192바이트(`next` → `cursor`).
@@ -159,21 +161,23 @@ npm run setup
 | 에이전트 | 모델 | 역할 | 편집 | 셸 | 하위 호출 |
 |---|---|---|---|---|---|
 | **lead** *(기본)* | `openai/gpt-6.3-astra#high` | 라우팅·단순 수정·증거 확인·최종 응답 | 허용(단순 수정) | Git 조회 2개 외 확인 | 6종 전체 |
+| **solo** | `openai/gpt-6.3-astra#high` | 직접 탐색·구현·검사·응답 | 허용 | 공통 | `scout`, `reviewer`, `orchestrator` |
 | **orchestrator** | `claude-agent/opus#high` | 복합·장기 작업 조율, 계획·체크포인트 관리 | `.agent/plans/*.md` | 차단 | 자신 외 5종 |
 | **worker-lite** | `opencode/muse-ember-1.1-free#high` | 고정 검사·빌드·로그·버전 수정 | `VERSION`, `version.txt` | 고정 Git·검사·빌드 | 차단 |
-| **worker** | `opencode-go/deepseek-v4.1-flash#high` | 일반 구현·버그 수정·테스트 | 허용 | 공통 | 차단 |
+| **worker** | `openai/gpt-6.3-astra#high` | 일반 구현·버그 수정·테스트 | 허용 | 공통 | 차단 |
 | **worker-hard** | `openai/gpt-6.3-astra#high` | 고난도 설계·디버깅·승급 처리 | 허용 | 공통 | 차단 |
 | **scout** | `opencode/muse-ember-1.1-free#low` | 읽기 전용 코드·웹 탐색 | 차단 | 차단 | 차단 |
 | **reviewer** | `claude-agent/opus#high` | 읽기 전용 독립 코드 리뷰 | 차단 | 고정 Git 조회 | 차단 |
 
 - **내장 에이전트 오버라이드**: `explore` (`opencode/muse-ember-1.1-free#low`), `general` (`opencode-go/deepseek-v4.1-flash#high`), `compaction` (`claude-agent/opus#high`).
 - **체크포인트·격리 도구**는 `lead`와 `orchestrator`만 사용합니다. 일반 편집·셸 권한과 별개입니다.
-- **Git 도구 4종**은 전역 차단이며 `lead`, `orchestrator`, `scout`, `worker-lite`, `worker`, `worker-hard`, `reviewer`에게만 허용됩니다. [읽기 전용 Git 도구](#읽기-전용-git-도구)를 참고하세요.
+- **Solo**는 복잡한 조사나 독립 리뷰가 필요할 때만 도움을 요청하고, 여러 담당자가 필요한 대규모 작업만 Orchestrator로 보냅니다. 직접 구현한 작업은 사용량에 `solo`로 표시되며 작업자 성공률 분모에 들어가지 않습니다.
+- **Git 도구 4종**은 [읽기 전용 Git 도구](#읽기-전용-git-도구)의 역할별 권한을 따릅니다.
 - **공통 보호 규칙**:
   - 모든 역할에서 `read`의 `*.env*` 차단 (`*.env.example`만 예외).
   - `sudo *` 및 강제 push(`--force`, `-f`, `--mirror`, `+ref`) 정책 차단.
   - 일반 `git push`/`reset`/`clean`, `rm`, `docker`, `kubectl`, `helm`, `gh` 운영 명령은 매번 확인(`ask`).
-- `experimental.subagent_depth`는 `2`입니다. (`lead` → `orchestrator` → 담당자)
+- `experimental.subagent_depth`는 `2`입니다. (`lead` 또는 `solo` → `orchestrator` → 담당자)
 
 ### 위임할 때 플러그인이 확인하는 범위
 
@@ -187,13 +191,18 @@ npm run setup
 - 검증 전용 세션은 승급이 아니며 승급으로 연결하지 않습니다. 세션의 최종 라벨은 검사 완료 여부를 나타내며, 검사 대상 코드의 통과 여부를 뜻하지 않습니다.
 - 확인된 실패는 구현 담당자에게 `rework`로 돌려보내고, 범위 안에서 가능한 수정·테스트 추가를 맡깁니다. 누락된 증거는 실패가 아닙니다. 결과와 공백은 리뷰어에게 전달하며 별도 검증은 필수 독립 리뷰를 대체하지 않습니다.
 
-### 코드 탐색 (선택)
+### 공통 개발 도구 (Linux / WSL)
 
-워크스페이스의 `.opencode/opencode.jsonc`에 로컬 stdio MCP를 아래 이름으로 등록합니다. 실행 경로와 언어별 설정은 PC에 둡니다. 설치하지 않은 환경에서는 기존 `grep`과 `read`를 사용합니다.
+새 환경은 `npm run setup:all`로 설치합니다. `npm run setup`은 하네스와 Git 도구만, `npm run setup:tools`는 코드 탐색 도구만 설치합니다. 후자는 하네스 설치 후에도 별도로 실행할 수 있습니다.
+
+- 전제: Git, [uv](https://docs.astral.sh/uv/), Go 모듈이 있으면 Go 툴체인. 실행 파일은 `~/.local/share/opencode-harness/`에, 생성된 언어 서버 설정은 clone의 `data/navigation/`에 둡니다.
+- `workspace/.opencode/opencode.jsonc`에 빠진 `codenav`와 `astgrep`만 추가하며 `codemode: false`로 직접 노출합니다. 기존 서버 설정은 유지하므로, 이전 환경의 절대 경로가 있는 파일을 복사하지 말고 새 WSL에서 설치하세요.
+- 워크스페이스 루트와 바로 아래 프로젝트에서 언어 설정을 찾습니다. Pyright와 TypeScript 언어 서버를 설치하고 `go.mod`/`go.work`가 있으면 `gopls`도 설치합니다. 프로젝트 추가 후 `npm run setup:tools`를 다시 실행하세요.
+- Ruff와 ESLint는 프로젝트가 선언한 버전을 사용합니다. 누락 시 해당 저장소의 잠금 파일에 맞춰 의존성을 설치하세요(예: `uv sync --frozen`, `pnpm install --frozen-lockfile`, Yarn 1 `yarn install --frozen-lockfile`). `npm run check:tools`는 설치·등록 경로만 확인합니다. MCP 연결은 워크스페이스에서 `opencode mcp list`로 확인하세요.
 
 - `codenav`: [lsp-mcp-server](https://github.com/ProfessioneIT/lsp-mcp-server) `1.1.28`. 정의·참조·파일/워크스페이스 심볼·진단만 허용합니다. 절대 경로와 1부터 시작하는 행·열을 사용합니다. 파일을 먼저 조회하면 언어 서버가 시작됩니다. 워크스페이스 심볼은 실행 중인 서버의 의존성도 포함할 수 있습니다.
 - `astgrep`: [ast-grep-mcp](https://github.com/ast-grep/ast-grep-mcp)의 `ast-grep-server`를 [공식 CLI](https://ast-grep.github.io/)와 연결합니다(`AST_GREP_PATH`). `find_code`에 검색할 하위 디렉터리의 절대 경로와 언어를 지정합니다. 기본 20건, 최대 50건입니다.
-- `build`, `lead`, `orchestrator`, `scout`, `worker`, `worker-hard`, `reviewer`에서 사용합니다. 훅은 요청 경로를 워크스페이스 내부로 제한합니다. 언어 서버 자체의 파일 접근을 격리하지는 않습니다.
+- `build`, `lead`, `solo`, `orchestrator`, `scout`, `worker`, `worker-hard`, `reviewer`에서 사용합니다. 훅은 요청 경로를 워크스페이스 내부로 제한합니다. 언어 서버 자체의 파일 접근을 격리하지는 않습니다.
 
 ### 컨텍스트 예산과 지식 지도
 
@@ -218,7 +227,7 @@ TUI에서 `/harness-stats`를 실행하면 서버의 읽기 전용 RPC로 통계
 
 | 호출자 | 허용 상태 | 기록 시점 |
 |---|---|---|
-| `lead` | `success`, `failed`, `blocked` | 작업별 증거 확인 후 최종 판정 1회 |
+| `lead` / `solo` | `success`, `failed`, `blocked` | 위임한 작업자별 증거 확인 후 최종 판정 1회 |
 | 배정한 `lead` / `orchestrator` | `rework`, `escalated` | 수정 재요청 또는 새 세션 승급 시 |
 | `reviewer` | `pass`, `changes_required`, `inconclusive` | 검토 회차별 |
 
@@ -258,7 +267,7 @@ rm -f -- data/harness.db data/harness.db-wal data/harness.db-shm data/harness.db
 <summary><strong>설치 범위, 업데이트 및 백업·복원</strong></summary>
 
 ### 교체 범위
-- 대상은 `../opencode.jsonc`와 `../.agent/` 아래 `style.md`, `protocol.md`, `roles/*.md`(7개), `templates/*.md`(5개) **총 15개**입니다. 기존 설정을 병합하지 않고 백업 후 교체합니다.
+- `npm run setup` 대상은 `../opencode.jsonc`와 `../.agent/` 아래 `style.md`, `protocol.md`, `roles/*.md`(8개), `templates/*.md`(5개) **총 16개**입니다. 기존 설정을 병합하지 않고 백업 후 교체합니다.
 - `config/.agent/roles/qa.md`는 더 이상 관리 대상이 아니며 참조되지 않는 폐기 표시 원본으로만 남습니다. 기존 `.agent/roles/qa.md` 링크나 사용자 파일은 만들지도, 바꾸지도, 삭제하지도 않습니다.
 - `.agent/plans/`, `.review/`, 목록 밖 파일·링크, 다른 저장소·전역 설정·통계 DB는 건드리지 않습니다.
 - 올바른 상대 링크는 다시 쓰지 않으며, 다른 이름의 clone·상위 `opencode.json`·충돌 디렉터리·하드 링크가 있으면 빌드 전에 중단합니다.
@@ -284,6 +293,7 @@ OpenCode 2.5.1 기본값과 `config/workspace.jsonc`를 합친 결과입니다. 
 | 에이전트 | 읽기·검색 | 편집 | 셸 | 하위 호출 | 외부 |
 |---|---|---|---|---|---|
 | `lead` | 허용 | 허용(단순 수정) | Git 조회 2개 외 확인 | 지정 6종 | 허용 |
+| `solo` | 허용 | 허용 | 공통 | 지정 3종 | 허용 |
 | `orchestrator` | 로컬 | `.agent/plans/*.md` | 차단 | 지정 5종 | 차단 |
 | `scout` | 로컬·웹 | 차단 | 차단 | 차단 | 차단 |
 | `reviewer` | 로컬 | 차단 | 고정 Git 조회 | 차단 | 차단 |
@@ -295,14 +305,14 @@ OpenCode 2.5.1 기본값과 `config/workspace.jsonc`를 합친 결과입니다. 
 | `plan` | 허용 | `~/.opencode/plan/` | 공통 | 허용 | 허용 |
 | `title`, `summary` | `.env.example`만 | 차단 | 공통 확인 패턴만 확인 | 차단 | 차단 |
 
-| 플러그인 도구 | `lead`·`orchestrator` | `reviewer` | 나머지 |
+| 플러그인 도구 | `lead`·`orchestrator` | `solo`·`reviewer` | 나머지 |
 |---|---|---|---|
 | `harness_outcome` | 역할별 라벨 허용 | 역할별 라벨 허용 | 차단 |
 | `harness_checkpoint` | `list`·`check`·`save`·`close` 허용 | 차단 | 차단 |
 | `harness_worktree` | `list`·`check` 허용, `create`·`remove` 각각 확인(`ask`) | 차단 | 차단 |
 
 - `read`의 `*.env*` 차단은 셸 출력·Git diff·빌드 출력까지 막지 않습니다. `grep`은 경로가 아닌 검색식 기준이므로 `worker-lite`는 `grep`을 닫고 `read`로 로그를 조회합니다.
-- `harness_repos`·`harness_status`·`harness_diff`·`harness_changes`는 `lead`, `orchestrator`, `scout`, `worker-lite`, `worker`, `worker-hard`, `reviewer`에게만 허용하고 나머지 에이전트는 차단합니다. 자세한 resource와 한계는 [읽기 전용 Git 도구](#읽기-전용-git-도구)에 있습니다.
+- `harness_repos`·`harness_status`·`harness_diff`·`harness_changes`의 역할별 권한과 한계는 [읽기 전용 Git 도구](#읽기-전용-git-도구)에 있습니다.
 - `WRITE_SCOPE` / `READ_ONLY` 및 `worker-lite`의 버전 숫자 전용 수정 제한은 프롬프트 규칙입니다. 허용된 테스트·빌드 스크립트 자체의 파일 쓰기는 격리되지 않으므로 신뢰하는 저장소에서만 사용하세요.
 
 </details>

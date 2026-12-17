@@ -11,6 +11,9 @@
   },
   "scripts": {
     "setup": "node scripts/install.mjs --apply",
+    "setup:all": "npm run setup && npm run setup:tools",
+    "setup:tools": "node scripts/tools.mjs --apply",
+    "check:tools": "node scripts/tools.mjs --check",
     "build": "tsc",
     "typecheck": "tsc --noEmit",
     "test": "node test/run.mjs",
@@ -22,6 +25,7 @@
   "devDependencies": {
     "@opencode/client": "2.5.1",
     "@types/node": "^24.0.0",
+    "jsonc-parser": "3.3.1",
     "solid-js": "1.9.17",
     "typescript": "~5.9.3"
   }

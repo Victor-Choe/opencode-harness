@@ -41,7 +41,7 @@ export default Plugin.define({
 
     await ctx.tool.transform(editor => editor.add({
       name: "harness_outcome",
-      description: "Label the original worker sessionID. Lead: success/failed/blocked. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. Omitted rounds are assigned. Never retry a skipped label.",
+      description: "Label the original worker sessionID. Lead or Solo: success/failed/blocked. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. Omitted rounds are assigned. Never retry a skipped label.",
       options: { codemode: false, permission: "harness_outcome" },
       input: outcomeInput,
       async execute(input, context) {

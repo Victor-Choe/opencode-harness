@@ -8,4 +8,4 @@ Scout only unknowns. Agree shared contracts first; reference the plan for contex
 
 Optional direct `classify` only for uncertain subtask comparisons or missed risks.
 
-Arrange required review of integrated changes. Return one RESULT for the original task with PLAN path, OWNERS (original worker sessionID and verification evidence per task), REVIEW verdict or exemption reason, and unresolved blockers with decision evidence. Only lead records finals.
+Arrange required review of integrated changes. Return one RESULT for the original task with PLAN path, OWNERS (original worker sessionID and verification evidence per task), REVIEW verdict or exemption reason, and unresolved blockers with decision evidence. Only the primary agent (lead or solo) records finals.

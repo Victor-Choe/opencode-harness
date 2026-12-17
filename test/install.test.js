@@ -101,13 +101,28 @@ test("linked workspace assigns the expected model and variant to every role", t 
     general: "opencode-go/deepseek-v4.1-flash#high",
     compaction: "claude-agent/opus#high",
     lead: "openai/gpt-6.3-astra#high",
+    solo: "openai/gpt-6.3-astra#high",
     orchestrator: "claude-agent/opus#high",
     scout: "opencode/muse-ember-1.1-free#low",
     reviewer: "claude-agent/opus#high",
     "worker-lite": "opencode/muse-ember-1.1-free#high",
-    worker: "opencode-go/deepseek-v4.1-flash#high",
+    worker: "openai/gpt-6.3-astra#high",
     "worker-hard": "openai/gpt-6.3-astra#high",
   })
+})
+
+test("solo implements directly and delegates only discovery, review and coordination", t => {
+  const { agents, effect } = effectiveWorkspace(t)
+  assert.equal(agents.solo.mode, "primary")
+  for (const id of [...Object.keys(agents), "unknown"]) {
+    const allowed = ["scout", "reviewer", "orchestrator"].includes(id)
+    assert.equal(effect("solo", "subagent", id), allowed ? "allow" : "deny", id)
+  }
+  assert.equal(effect("solo", "edit", "src/service.py"), "allow")
+  assert.equal(effect("solo", "shell", ".venv/bin/ruff check src"), "allow")
+  assert.equal(effect("solo", "shell", "git push origin main"), "ask")
+  assert.equal(effect("solo", "shell", "sudo ls"), "deny")
+  assert.equal(effect("solo", "execute", "*"), "allow")
 })
 
 test("only lead and orchestrator can checkpoint or propose approved isolation", t => {
@@ -187,6 +202,8 @@ test("composed roles keep the forms they send, boundaries and independent checks
       assert.match(system, /worker-lite: fixed local checks.*\n- worker: default.*\n- worker-hard: direct TASK/)
       assert.match(system, /Only for ESCALATION.*after the owner finishes.*same child sessionID.*full escalation/)
       assert.match(system, /Start an independent reviewer.*CHANGES_REQUIRED.*rerun affected checks.*INCONCLUSIVE.*Only PASS/)
+    } else if (id === "solo") {
+      assert.deepEqual(headings, ["TASK", "DISCOVERY", "REVIEW"])
     } else if (id === "scout" || id === "reviewer") {
       assert.deepEqual(headings, [id === "scout" ? "DISCOVERY_RESULT" : "REVIEW_RESULT"], id)
       assert.match(system, id === "scout" ? /Never edit, run commands or transmit private project data/
@@ -222,6 +239,8 @@ test("round omission needs the new tool description, not just an optional schema
       assert.match(text, /`harness_outcome`.*supplied OUTCOME_TASK covered.*original worker sessionID as `task_id`, supplied ROUND as `round`/)
       assert.match(text, /Omit `round` only if the tool description says “Omitted rounds are assigned\.” Otherwise require ROUND/)
       assert.match(text, /Skip missing IDs; never retry or delay/)
+    } else if (id === "solo") {
+      assert.match(text, /only for settled workers in its OWNERS/i)
     } else assert.doesNotMatch(text, /harness_outcome|OUTCOME_TASK|ROUND/)
   }
   assert.match(prompt("orchestrator"), /OWNERS \(original worker sessionID and verification evidence per task\)/)
@@ -233,7 +252,7 @@ test("effective workspace permissions protect env reads and bound worker-lite op
   const { agents, effect, parent } = effectiveWorkspace(t)
   for (const id of ["build", "plan", ...Object.keys(agents)]) {
     assert.equal(effect(id, "harness_outcome", "*"),
-      ["lead", "orchestrator", "reviewer"].includes(id) ? "allow" : "deny", id)
+      ["lead", "solo", "orchestrator", "reviewer"].includes(id) ? "allow" : "deny", id)
     for (const path of [".env", ".env.local", "app/.env.production", "app/.env.example.bak", "test.env"])
       assert.equal(effect(id, "read", path), "deny", `${id}: ${path}`)
     for (const path of [".env.example", "app/.env.example", "app/main.ts"])
@@ -335,7 +354,7 @@ test("both coordinators route independent verification to a fresh worker before 
 test("navigation MCPs expose only lookups to roles that search code", t => {
   const { agents, effect } = effectiveWorkspace(t)
   for (const id of ["plan", ...Object.keys(agents)]) {
-    const allowed = ["build", "lead", "orchestrator", "scout", "reviewer", "worker", "worker-hard"].includes(id)
+    const allowed = ["build", "lead", "solo", "orchestrator", "scout", "reviewer", "worker", "worker-hard"].includes(id)
     for (const action of ["codenav_lsp_goto_definition", "codenav_lsp_find_references", "codenav_lsp_document_symbols",
       "codenav_lsp_workspace_symbols", "codenav_lsp_diagnostics", "astgrep_find_code"])
       assert.equal(effect(id, action, "*"), allowed ? "allow" : "deny", `${id}: ${action}`)
@@ -345,9 +364,9 @@ test("navigation MCPs expose only lookups to roles that search code", t => {
   }
 })
 
-test("read-only Git tools are denied globally and allowed only for the seven intended roles", t => {
+test("read-only Git tools are denied globally and allowed only for the intended roles", t => {
   const { agents, effect } = effectiveWorkspace(t)
-  const allowed = ["lead", "orchestrator", "scout", "worker-lite", "worker", "worker-hard", "reviewer"]
+  const allowed = ["lead", "solo", "orchestrator", "scout", "worker-lite", "worker", "worker-hard", "reviewer"]
   const resources = {
     harness_repos: "/workspace",
     harness_status: "/workspace",
@@ -360,7 +379,7 @@ test("read-only Git tools are denied globally and allowed only for the seven int
       assert.equal(effect(id, action, resource), allowed.includes(id) ? "allow" : "deny", `${id}: ${action}`)
     }
   }
-  for (const id of ["lead", "orchestrator", "scout", "worker-lite", "worker", "worker-hard", "reviewer"]) {
+  for (const id of allowed) {
     assert.equal(effect(id, "harness_diff", "staged /workspace/repo"), "allow", id)
     assert.equal(effect(id, "harness_changes", "compare /workspace"), "allow", id)
   }
@@ -410,7 +429,7 @@ test("dry run is read-only; linked workspace survives relocation, including clon
   write(join(root, "config/.agent/unlisted.md"), "not managed")
   const backup = install(root, noop)
   assert.ok(!existsSync(join(parent, ".agent/unlisted.md")))
-  assert.equal(JSON.parse(read(join(backup, "changes.json"))).length, 15)
+  assert.equal(JSON.parse(read(join(backup, "changes.json"))).length, files.length)
   links(parent)
   write(join(root, source(".agent/roles/lead.md")), "updated after pull")
   assert.equal(read(join(parent, ".agent/roles/lead.md")), "updated after pull")
@@ -440,14 +459,14 @@ test("dry run is read-only; linked workspace survives relocation, including clon
   }
 })
 
-test("installer manages 15 targets and leaves legacy qa.md links and user-owned files untouched", t => {
-  // Fresh install creates the 15 managed links and does not create qa.md.
+test("installer manages 16 targets and leaves legacy qa.md links and user-owned files untouched", t => {
+  // Fresh install creates the managed links and does not create qa.md.
   const fresh = workspace(t)
-  assert.equal(preflight(fresh.root).entries.length, 15)
+  assert.equal(preflight(fresh.root).entries.length, 16)
   install(fresh.root, noop)
   links(fresh.parent)
   assert.ok(!existsSync(join(fresh.parent, qa)))
-  assert.equal(readdirSync(join(fresh.parent, ".agent/roles")).length, 7)
+  assert.equal(readdirSync(join(fresh.parent, ".agent/roles")).length, 8)
 
   // Existing old qa.md link survives with the same inode and target.
   const linked = workspace(t)
@@ -474,7 +493,7 @@ test("installer manages 15 targets and leaves legacy qa.md links and user-owned 
   assert.ok(!JSON.parse(read(join(backupOwned, "changes.json"))).some(item => item.file === qa))
 })
 
-test("H2 migration backs up all 15 original files with user-owned legacy QA untouched; rerun preserves links and unrelated data", t => {
+test("migration backs up all original files with user-owned legacy QA untouched; rerun preserves links and unrelated data", t => {
   const { root, parent } = workspace(t)
   // Same H2 layout and configuration, synthetic local-only comment and user-owned QA.
   for (const name of files) cpSync(join(root, source(name)), join(parent, name))

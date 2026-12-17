@@ -25,7 +25,7 @@ export function hash(...parts: (string | undefined)[]) {
 
 // Custom IDs can contain paths, credentials or arbitrary user-provided text.
 const known = new Set([
-  "build", "plan", "explore", "general", "compaction", "lead", "orchestrator", "scout",
+  "build", "plan", "explore", "general", "compaction", "lead", "solo", "orchestrator", "scout",
   "qa", "reviewer", "worker-lite", "worker", "worker-hard",
   "read", "write", "edit", "patch", "apply_patch", "shell", "bash", "glob", "grep",
   "subagent", "question", "webfetch", "websearch", "harness_outcome", "harness_checkpoint", "harness_worktree",

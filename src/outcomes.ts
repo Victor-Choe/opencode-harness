@@ -3,6 +3,7 @@ import { hash, promotion, validLabel, validVariant, type Observation } from "./m
 
 const allowed = new Map([
   ["lead", ["success", "failed", "blocked", "rework", "escalated"]],
+  ["solo", ["success", "failed", "blocked"]],
   ["orchestrator", ["rework", "escalated"]],
   ["reviewer", ["pass", "changes_required", "inconclusive"]],
   ["qa", ["verified", "failed", "unverified"]],
@@ -28,7 +29,8 @@ export function parseOutcome(input: unknown, role: string, sessionID: string, me
   if (!validID(task_id) || typeof status !== "string" || !allowed.get(role)?.includes(status)
     || (round !== undefined && (typeof round !== "number" || !Number.isInteger(round) || round < 1 || round > 999))) return
   if (status === "escalated" ? !validID(next_session_id) : next_session_id !== undefined) return
-  const kind = status === "escalated" || status === "rework" ? status : role
+  // Share the existing single final slot across primary-agent switches.
+  const kind = status === "escalated" || status === "rework" ? status : role === "solo" ? "lead" : role
   const single = kind === "lead" || kind === "escalated"
   if (single && round !== undefined && round !== 1) return
   return {
@@ -213,11 +215,11 @@ export function outcomeHistory(db: DatabaseSync, promote: Promote) {
       const work = owner.get(scope, task) as Owner | undefined
       if (!work?.parent || work.previous) return "unknown or non-original task"
       // Only the assigning parent may report rework.
-      // A lead can finalize its own children and the orchestrator's children.
+      // Either primary can finalize delegated worker tasks.
       if (kind === "rework") {
         if (actor !== work.parent) return "wrong parent"
       } else {
-        const controller = role === "lead" ? actor : parent.get(scope, actor)?.parent
+        const controller = kind === "lead" ? actor : parent.get(scope, actor)?.parent
         if (!controller || (controller !== work.parent && controller !== work.grandparent)) return "wrong parent"
       }
       // BEGIN IMMEDIATE in history.record serializes the lookup and both inserts.

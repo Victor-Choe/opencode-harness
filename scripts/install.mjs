@@ -6,7 +6,7 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path"
 // Never enumerate a workspace or move a whole .agent directory.
 export const managed = [
   ".agent/style.md", ".agent/protocol.md",
-  ...["lead", "orchestrator", "reviewer", "scout", "worker", "worker-hard", "worker-lite"]
+  ...["lead", "solo", "orchestrator", "reviewer", "scout", "worker", "worker-hard", "worker-lite"]
     .map(name => `.agent/roles/${name}.md`),
   ...["discovery", "escalation", "result", "review", "task"].map(name => `.agent/templates/${name}.md`),
 ]

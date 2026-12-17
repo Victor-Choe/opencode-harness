@@ -200,7 +200,7 @@ export function failureGuard() {
         session.held = Math.max(session.held, level)
       } else if (level || session.held) {
         const prefix = session.held > level ? "Code Mode: " : ""
-        const halt = event.agent === "lead" ? leadStop : stop
+        const halt = event.agent === "lead" || event.agent === "solo" ? leadStop : stop
         append(event, prefix + (Math.max(session.held, level) === 2 ? halt : warn))
         session.held = 0
       }

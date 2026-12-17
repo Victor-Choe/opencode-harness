@@ -15,7 +15,7 @@
     },
   },
   "experimental": {
-    // 복합 작업만 lead → orchestrator → 담당자까지 내려간다.
+    // 복합 작업만 lead/solo → orchestrator → 담당자까지 내려간다.
     "subagent_depth": 2,
   },
 
@@ -124,6 +124,32 @@
         { "action": "shell", "resource": "git diff --no-ext-diff --no-textconv HEAD", "effect": "allow" },
       ],
       "system": "{file:.agent/roles/lead.md}\n\n{file:.agent/style.md}\n\n{file:.agent/protocol.md}\n\n{file:.agent/templates/task.md}\n\n{file:.agent/templates/escalation.md}\n\n{file:.agent/templates/result.md}",
+    },
+
+    // 직접 구현 모드. 일반 명령과 MCP는 공통 권한을 따르고 작업자에게 직접 위임하지 않는다.
+    "solo": {
+      "description": "Implements and verifies changes directly. Optional discovery, independent review or large-project coordination.",
+      "mode": "primary",
+      "model": "openai/gpt-6.3-astra#high",
+      "permissions": [
+        { "action": "edit", "resource": "*", "effect": "allow" },
+        { "action": "harness_outcome", "resource": "*", "effect": "allow" },
+        { "action": "harness_repos", "resource": "*", "effect": "allow" },
+        { "action": "harness_status", "resource": "*", "effect": "allow" },
+        { "action": "harness_diff", "resource": "*", "effect": "allow" },
+        { "action": "harness_changes", "resource": "*", "effect": "allow" },
+        { "action": "codenav_lsp_goto_definition", "resource": "*", "effect": "allow" },
+        { "action": "codenav_lsp_find_references", "resource": "*", "effect": "allow" },
+        { "action": "codenav_lsp_document_symbols", "resource": "*", "effect": "allow" },
+        { "action": "codenav_lsp_workspace_symbols", "resource": "*", "effect": "allow" },
+        { "action": "codenav_lsp_diagnostics", "resource": "*", "effect": "allow" },
+        { "action": "astgrep_find_code", "resource": "*", "effect": "allow" },
+        { "action": "subagent", "resource": "*", "effect": "deny" },
+        { "action": "subagent", "resource": "scout", "effect": "allow" },
+        { "action": "subagent", "resource": "reviewer", "effect": "allow" },
+        { "action": "subagent", "resource": "orchestrator", "effect": "allow" },
+      ],
+      "system": "{file:.agent/roles/solo.md}\n\n{file:.agent/style.md}\n\n{file:.agent/templates/task.md}",
     },
 
     // 복합 작업마다 별도의 계획 파일 하나만 관리한다. 셸·실행 도구는 작업자에게 위임한다.
@@ -267,7 +293,7 @@
     "worker": {
       "description": "Default for feature implementation, bug fixes, diagnosis, tests and refactoring.",
       "mode": "subagent",
-      "model": "opencode-go/deepseek-v4.1-flash#high",
+      "model": "openai/gpt-6.3-astra#high",
       "steps": 80,
       "permissions": [
         { "action": "subagent", "resource": "*", "effect": "deny" },

@@ -81,7 +81,7 @@ async function fixture(events, { scope = location, stream = "open", check, recor
     tool, session: { ...session, ...host },
     permission: permission ?? { async assert({ action, agent }) {
       assert.equal(action, "harness_outcome")
-      assert.ok(["lead", "orchestrator", "reviewer", "qa"].includes(agent))
+      assert.ok(["lead", "solo", "orchestrator", "reviewer", "qa"].includes(agent))
     } },
     get storage() { throw new Error("Host storage must not be used") },
     rpc: { async register(definition, handlers) {
@@ -214,7 +214,7 @@ test("only current, definite cross-class subagent switches are refused; promotio
     return { id: sessionID, parentID: sessionID === "ses_unrelated" ? "ses_other" : "ses_parent", agent,
       time: { busy: 42 } }
   } }
-  for (const caller of ["lead", "orchestrator"]) await fixture([], { host, check: async (_, tools, hooks) => {
+  for (const caller of ["lead", "solo", "orchestrator"]) await fixture([], { host, check: async (_, tools, hooks) => {
     const before = hooks.get("execute.before")
     const resume = async (to, id = "ses_child") => {
       const start = reads
@@ -507,6 +507,18 @@ test("new delegations, labels and finals make no session lookups or extra announ
     assert.equal(await label("reviewer", "ses_review", a, "pass", "msg"), "Recorded.")
     assert.equal(await label("lead", lead, a, "success", "final"), "Recorded.")
     assert.equal(reads, 0)
+  } })
+})
+
+test("solo finalizes its orchestrated workers once, sharing the final slot with lead", async () => {
+  const solo = "ses_solo", task = "ses_worker"
+  await fixture([session(solo), session("ses_orch", solo), session(task, "ses_orch"),
+    ...step(task, "worker", 1, 0)], { check: async (_, tools) => {
+    const label = labels(tools)
+    assert.equal(await label("solo", "ses_other", task, "success", "msg"), "Skipped: wrong parent.")
+    assert.equal(await label("solo", solo, task, "rework", "msg"), "Skipped: invalid input or role.")
+    assert.equal(await label("solo", solo, task, "success", "msg"), "Recorded.")
+    assert.equal(await label("lead", solo, task, "failed", "next"), "Skipped: round already labeled.")
   } })
 })
 
