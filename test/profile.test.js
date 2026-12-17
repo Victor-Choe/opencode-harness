@@ -39,6 +39,25 @@ test("p1 fixes role and field order, not permission precedence; request and unre
   }
 })
 
+test("absent qa keeps the profile calculable while a present qa retains its row", () => {
+  const data = agents()
+  const without = data.filter(item => item.id !== "qa")
+  const canonical = without.map(({ id, model, system, steps, permissions }) => [
+    id, model.providerID, model.id, model.variant, system, null, steps,
+    permissions.map(({ action, resource, effect }) => [action, resource, effect]),
+  ])
+  const expected = "p1-" + createHash("sha256").update(JSON.stringify(canonical)).digest("hex").slice(0, 12)
+  assert.equal(fingerprint(without), expected)
+  assert.match(fingerprint(without), /^p1-[a-f0-9]{12}$/)
+  assert.notEqual(fingerprint(without), fingerprint(data))
+  assert.equal(fingerprint(data), fingerprint(agents()))
+  const duplicate = [...data, { ...data.find(item => item.id === "qa") }]
+  assert.equal(fingerprint(duplicate), undefined)
+  for (const role of without.map(item => item.id)) {
+    assert.equal(fingerprint(without.filter(item => item.id !== role)), undefined, role)
+  }
+})
+
 test("every default variant retains the original p1 fingerprint for omission", () => {
   const data = agents()
   for (const item of data) delete item.model.variant

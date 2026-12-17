@@ -13,8 +13,8 @@ export const outcomeInput = {
   type: "object",
   properties: {
     task_id: { type: "string", pattern: sessionPattern.source, description: "Original worker sessionID, not a human TASK number." },
-    status: { type: "string", enum: [...new Set(Array.from(allowed.values()).flat())] },
-    round: { type: "integer", minimum: 1, maximum: 999, description: "QA/review/rework round, starting at 1." },
+    status: { type: "string", enum: [...new Set(["lead", "orchestrator", "reviewer"].flatMap(role => allowed.get(role)!))] },
+    round: { type: "integer", minimum: 1, maximum: 999, description: "Review/rework round, starting at 1." },
     next_session_id: { type: "string", pattern: sessionPattern.source, description: "New worker sessionID for escalated only." },
   },
   required: ["task_id", "status"],

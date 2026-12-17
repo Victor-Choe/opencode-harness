@@ -77,10 +77,10 @@ test("the hash changes with SQL data or grading setup even at the same version",
   }
 })
 
-test("routing separates initial owners, worker result handling and QA decisions", t => {
+test("routing separates initial owners, worker result handling and verification worker decisions", t => {
   const { save } = scratch(t)
   const routes = json("export").cases.filter(c => c.category === "routing")
-  const expected = ["direct", "report-blocker", "skip-qa", "worker-hard", "escalate", "call-qa"]
+  const expected = ["direct", "report-blocker", "skip-verifier", "worker-hard", "escalate", "call-verifier"]
   for (const id of ["r2", "r5"]) {
     assert.match(routes.find(c => c.id === id).prompt, /handle the worker result, not who takes over/)
   }
@@ -111,7 +111,7 @@ test("grade is byte-stable, counts missing and invalid and flags fabricated evid
   assert.equal(status(report, "q4"), "fail")
 })
 
-test("grading checks both SQL fixtures, rule precedence and QA citations, not surface syntax", t => {
+test("grading checks both SQL fixtures, rule precedence and evidence citations, not surface syntax", t => {
   const { save } = scratch(t)
   const input = { ...sample, profile: "p1-123456abcdef", model: "synthetic/example#fast", config: "baseline" }
   input.outputs = [
@@ -195,7 +195,7 @@ test("each individual access-policy decision affects the score", t => {
   }
 })
 
-test("QA prompts and grades agree on decisive evidence and coverage gaps", t => {
+test("evidence-judgment prompts and grades agree on decisive coverage and gaps", t => {
   const { save } = scratch(t)
   const outputs = sample.outputs.filter(c => c.id.startsWith("q"))
   for (const c of json("export").cases.filter(c => c.category === "qa")) {

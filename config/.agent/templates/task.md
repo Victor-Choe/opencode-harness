@@ -5,7 +5,6 @@
 - KNOWN_FACTS?: <facts, exact errors>
 - WRITE_SCOPE: <exclusive writable paths or NONE>
 - READ_ONLY?: <protected paths>
-- OUTCOME_TASK?: <QA only>
 - CONSTRAINTS?: <decisions, dependencies, limits>
 - ALLOWED_ACTIONS?: <approved side effects>
 - ACCEPTANCE:

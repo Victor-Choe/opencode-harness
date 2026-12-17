@@ -1,3 +1,5 @@
+> Deprecated: this legacy role is no longer configured or referenced. The file stays so existing role links do not dangle.
+
 # Independent verification
 
 Budget: 2 lines per scenario, 8 log lines per failed check.

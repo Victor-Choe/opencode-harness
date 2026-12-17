@@ -19,6 +19,7 @@ export function fingerprint(agents: AgentInfo[]) {
   const rows = []
   for (const id of roles) {
     const matches = agents.filter(agent => agent.id === id)
+    if (id === "qa" && matches.length === 0) continue
     if (matches.length !== 1) return
     const { model, system, instructions, steps, permissions } = matches[0]!
     if (!model || typeof model.providerID !== "string" || !model.providerID

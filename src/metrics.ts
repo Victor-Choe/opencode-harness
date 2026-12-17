@@ -29,6 +29,7 @@ const known = new Set([
   "qa", "reviewer", "worker-lite", "worker", "worker-hard",
   "read", "write", "edit", "patch", "apply_patch", "shell", "bash", "glob", "grep",
   "subagent", "question", "webfetch", "websearch", "harness_outcome", "harness_checkpoint", "harness_worktree",
+  "harness_repos", "harness_status", "harness_diff", "harness_changes",
   "openai", "anthropic", "google", "opencode", "github-copilot", "claude-agent", "opencode-go",
   "gpt-5", "gpt-6.3-astra", "opus", "sonnet", "muse-ember-1.1-free", "deepseek-v4.1-flash",
 ])

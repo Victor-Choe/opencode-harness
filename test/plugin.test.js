@@ -126,13 +126,13 @@ test("registered tools use the clone parent, respect denials and keep public met
     requests.push([request.agent, request.action, ...request.resources])
     if (request.agent === "worker") throw new Error("Denied")
   } }
-  const names = ["harness_checkpoint", "harness_worktree"]
+  const names = ["harness_checkpoint", "harness_worktree", "harness_repos", "harness_status", "harness_diff", "harness_changes"]
   const { text } = await fixture(names.flatMap((name, i) => {
     const call = { assistantMessageID: "msg", id: name }
     return [event("tool.input.started", i * 3, { ...call, name }), event("tool.called", i * 3 + 1, call),
       event("tool.success", i * 3 + 2, call)]
   }), { permission, check: async (_, tools) => {
-    assert.deepEqual([...tools.keys()].sort(), ["harness_checkpoint", "harness_outcome", "harness_worktree"])
+    assert.deepEqual([...tools.keys()].sort(), [...names, "harness_outcome"].sort())
     for (const name of names) assert.deepEqual(tools.get(name).options, { codemode: false, permission: name })
     const checkpoint = tools.get("harness_checkpoint")
     const save = { action: "save", plan, rev: 0, task: "task", next: "next" }
@@ -147,7 +147,9 @@ test("registered tools use the clone parent, respect denials and keep public met
       ["orchestrator", "harness_checkpoint", `save ${join(plans, plan)}`],
     ])
   } })
-  for (const name of names) assert.ok(text.includes(`${name} ·`))
+  // The report only ranks the top three; check every stored label as well.
+  assert.equal(names.filter(name => text.includes(`${name} ·`)).length, 3)
+  assert.deepEqual(rows("SELECT DISTINCT label FROM samples WHERE kind='tool'").map(r => r.label).sort(), [...names].sort())
 })
 
 test("registered hooks deliver guard alerts to direct results and errors and reset on lead prompts", async () => {
@@ -390,6 +392,10 @@ test("automatic rounds use the original task, kind and actor message across subs
   await fixture(events, { check: async (_, tools) => {
     const { description, input } = tools.get("harness_outcome")
     assert.match(description, /Omitted rounds are assigned/)
+    assert.doesNotMatch(description, /\bqa\b|verified|unverified/i)
+    assert.deepEqual([...input.properties.status.enum].sort(),
+      ["success", "failed", "blocked", "rework", "escalated", "pass", "changes_required", "inconclusive"].sort())
+    assert.doesNotMatch(input.properties.round.description, /\bqa\b/i)
     assert.deepEqual(input.required, ["task_id", "status"])
     const label = labels(tools)
     assert.equal(await label("reviewer", review, a, "inconclusive", "old", { round: 3 }), "Recorded.")
