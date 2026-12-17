@@ -1,10 +1,8 @@
 ## ESCALATION <same id> → worker | worker-hard
 
-Send the original TASK fields once, preserving write limits, read-only paths and AC IDs. Add only new information:
+Include original TASK once, then:
 
-- FAILURE: <expected vs actual, reproduction steps and key error evidence>
-- ATTEMPTS: <prior owner, approach and outcome for each attempt made>
-- CURRENT_STATE: <original baseline, partial changes, remaining work and relevant paths>
-- NEEDED: <specific diagnosis or resolution requested>
-
-Return RESULT against the original criteria, preserving the original baseline and accounting for prior changes.
+- FAILURE: <expected vs actual, repro, exact errors>
+- ATTEMPTS: <owners, approaches, results>
+- CURRENT_STATE: <original baseline, partial changes, paths, remaining work>
+- NEEDED: <diagnosis/fix>
