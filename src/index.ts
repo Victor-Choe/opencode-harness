@@ -2,7 +2,8 @@ import { Plugin } from "@opencode/plugin"
 import { fileURLToPath } from "node:url"
 import { checkpointTool } from "./checkpoint.js"
 import { history } from "./database.js"
-import { failureGuard } from "./guard.js"
+import { gitTools } from "./git-tools.js"
+import { checkNavigation, failureGuard } from "./guard.js"
 import { collector, hash, measure, types } from "./metrics.js"
 import { report } from "./report.js"
 import { Stats } from "./rpc.js"
@@ -25,19 +26,22 @@ export default Plugin.define({
 
     const guard = failureGuard()
     await ctx.tool.hook("execute.before", event => {
+      checkNavigation(workspace, event)
       guard.before(event)
       if (event.tool === "subagent") return checkDelegation(ctx, controller.signal, event)
     })
     await ctx.tool.hook("execute.after", guard.after)
     await ctx.session?.hook?.("prompt", guard.prompt)
+    const readonly = gitTools(workspace, request => ctx.permission.assert(request), directory, project.directory, controller.signal)
     await ctx.tool.transform(editor => {
       editor.add(checkpointTool(workspace, ctx.permission.assert))
       editor.add(worktreeTool(workspace, ctx.permission.assert))
+      for (const tool of readonly) editor.add(tool)
     })
 
     await ctx.tool.transform(editor => editor.add({
       name: "harness_outcome",
-      description: "Label the original worker sessionID. Lead: success/failed/blocked. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. QA: verified/failed/unverified. Omitted rounds are assigned. Never retry a skipped label.",
+      description: "Label the original worker sessionID. Lead or Solo: success/failed/blocked. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. Omitted rounds are assigned. Never retry a skipped label.",
       options: { codemode: false, permission: "harness_outcome" },
       input: outcomeInput,
       async execute(input, context) {

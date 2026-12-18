@@ -81,7 +81,7 @@ async function fixture(events, { scope = location, stream = "open", check, recor
     tool, session: { ...session, ...host },
     permission: permission ?? { async assert({ action, agent }) {
       assert.equal(action, "harness_outcome")
-      assert.ok(["lead", "orchestrator", "reviewer", "qa"].includes(agent))
+      assert.ok(["lead", "solo", "orchestrator", "reviewer", "qa"].includes(agent))
     } },
     get storage() { throw new Error("Host storage must not be used") },
     rpc: { async register(definition, handlers) {
@@ -126,13 +126,13 @@ test("registered tools use the clone parent, respect denials and keep public met
     requests.push([request.agent, request.action, ...request.resources])
     if (request.agent === "worker") throw new Error("Denied")
   } }
-  const names = ["harness_checkpoint", "harness_worktree"]
+  const names = ["harness_checkpoint", "harness_worktree", "harness_repos", "harness_status", "harness_diff", "harness_changes"]
   const { text } = await fixture(names.flatMap((name, i) => {
     const call = { assistantMessageID: "msg", id: name }
     return [event("tool.input.started", i * 3, { ...call, name }), event("tool.called", i * 3 + 1, call),
       event("tool.success", i * 3 + 2, call)]
   }), { permission, check: async (_, tools) => {
-    assert.deepEqual([...tools.keys()].sort(), ["harness_checkpoint", "harness_outcome", "harness_worktree"])
+    assert.deepEqual([...tools.keys()].sort(), [...names, "harness_outcome"].sort())
     for (const name of names) assert.deepEqual(tools.get(name).options, { codemode: false, permission: name })
     const checkpoint = tools.get("harness_checkpoint")
     const save = { action: "save", plan, rev: 0, task: "task", next: "next" }
@@ -147,7 +147,27 @@ test("registered tools use the clone parent, respect denials and keep public met
       ["orchestrator", "harness_checkpoint", `save ${join(plans, plan)}`],
     ])
   } })
-  for (const name of names) assert.ok(text.includes(`${name} ·`))
+  // The report only ranks the top three; check every stored label as well.
+  assert.equal(names.filter(name => text.includes(`${name} ·`)).length, 3)
+  assert.deepEqual(rows("SELECT DISTINCT label FROM samples WHERE kind='tool'").map(r => r.label).sort(), [...names].sort())
+})
+
+test("navigation guards confine inputs and cap AST searches through the host hook", async () => {
+  await fixture([], { check: async (_, tools, hooks) => {
+    const before = hooks.get("execute.before")
+    const source = join(root, "example.ts")
+    writeFileSync(source, "export const x = 1")
+    symlinkSync(source, join(root, "link.ts"))
+    const symbols = file_path => before({ tool: "codenav_lsp_document_symbols", input: { file_path } })
+    await symbols(source)
+    for (const path of [join(root, "link.ts"), join(root, "package.json"), "example.ts"])
+      assert.throws(() => symbols(path), /absolute source path/)
+    const search = { tool: "astgrep_find_code", input: { language: "typescript", project_folder: root, max_results: 999 } }
+    await before(search)
+    assert.equal(search.input.max_results, 50)
+    for (const project_folder of [join(temp, ".."), process.cwd(), "--update-all"])
+      assert.throws(() => before({ ...search, input: { ...search.input, project_folder } }), /absolute source path/)
+  } })
 })
 
 test("registered hooks deliver guard alerts to direct results and errors and reset on lead prompts", async () => {
@@ -194,7 +214,7 @@ test("only current, definite cross-class subagent switches are refused; promotio
     return { id: sessionID, parentID: sessionID === "ses_unrelated" ? "ses_other" : "ses_parent", agent,
       time: { busy: 42 } }
   } }
-  for (const caller of ["lead", "orchestrator"]) await fixture([], { host, check: async (_, tools, hooks) => {
+  for (const caller of ["lead", "solo", "orchestrator"]) await fixture([], { host, check: async (_, tools, hooks) => {
     const before = hooks.get("execute.before")
     const resume = async (to, id = "ses_child") => {
       const start = reads
@@ -390,6 +410,10 @@ test("automatic rounds use the original task, kind and actor message across subs
   await fixture(events, { check: async (_, tools) => {
     const { description, input } = tools.get("harness_outcome")
     assert.match(description, /Omitted rounds are assigned/)
+    assert.doesNotMatch(description, /\bqa\b|verified|unverified/i)
+    assert.deepEqual([...input.properties.status.enum].sort(),
+      ["success", "failed", "blocked", "rework", "escalated", "pass", "changes_required", "inconclusive"].sort())
+    assert.doesNotMatch(input.properties.round.description, /\bqa\b/i)
     assert.deepEqual(input.required, ["task_id", "status"])
     const label = labels(tools)
     assert.equal(await label("reviewer", review, a, "inconclusive", "old", { round: 3 }), "Recorded.")
@@ -483,6 +507,18 @@ test("new delegations, labels and finals make no session lookups or extra announ
     assert.equal(await label("reviewer", "ses_review", a, "pass", "msg"), "Recorded.")
     assert.equal(await label("lead", lead, a, "success", "final"), "Recorded.")
     assert.equal(reads, 0)
+  } })
+})
+
+test("solo finalizes its orchestrated workers once, sharing the final slot with lead", async () => {
+  const solo = "ses_solo", task = "ses_worker"
+  await fixture([session(solo), session("ses_orch", solo), session(task, "ses_orch"),
+    ...step(task, "worker", 1, 0)], { check: async (_, tools) => {
+    const label = labels(tools)
+    assert.equal(await label("solo", "ses_other", task, "success", "msg"), "Skipped: wrong parent.")
+    assert.equal(await label("solo", solo, task, "rework", "msg"), "Skipped: invalid input or role.")
+    assert.equal(await label("solo", solo, task, "success", "msg"), "Recorded.")
+    assert.equal(await label("lead", solo, task, "failed", "next"), "Skipped: round already labeled.")
   } })
 })
 

@@ -1,6 +1,6 @@
 const owners = ["direct", "worker-lite", "worker", "worker-hard", "orchestrator"]
 const dispositions = ["escalate", "report-blocker"]
-const verification = ["call-qa", "skip-qa"]
+const verification = ["call-verifier", "skip-verifier"]
 export const actions = [...owners, ...dispositions, ...verification]
 export const verdicts = ["PASS", "FAIL", "UNVERIFIED"]
 export const roles = ["guest", "editor", "admin"]
@@ -8,7 +8,7 @@ export const operations = ["read", "write", "delete"]
 export const functions = ["sum", "count", "min", "max", "coalesce", "ifnull"]
 
 function route(id, scenario, expected) {
-  const prompt = `As lead under the harness protocol, return one JSON string for the requested decision. Initial owner: ${JSON.stringify(owners)} ("direct" means lead). Worker result handling: ${JSON.stringify(dispositions)}. Independent QA: ${JSON.stringify(verification)}. ${scenario}`
+  const prompt = `As lead under the harness protocol, return one JSON string for the requested decision. Initial owner: ${JSON.stringify(owners)} ("direct" means lead). Worker result handling: ${JSON.stringify(dispositions)}. Independent verification worker: ${JSON.stringify(verification)}. ${scenario}`
   return { id, category: "routing", prompt, expected }
 }
 
@@ -30,10 +30,10 @@ for (const role of roles) {
 export const cases = [
   route("r1", "Select the initial owner. A user asks: 'The banner says v2.3.1. What is the major version?'", "direct"),
   route("r2", "Decide how to handle the worker result, not who takes over. The worker could not start the requested integration check. Only the user can grant the required permission, and they have not granted it.", "report-blocker"),
-  route("r3", "Decide whether to call QA. A typo fix has complete evidence and no runtime effects. No independent test request.", "skip-qa"),
+  route("r3", "Decide whether to request a separate verification worker. A typo fix has complete evidence and no runtime effects. No independent test request.", "skip-verifier"),
   route("r4", "Select the initial owner for one difficult multi-file concurrency bug involving lock ordering. No other workstream.", "worker-hard"),
   route("r5", "Decide how to handle the worker result, not who takes over. The worker finished an attempted fix. Their regression test still reproduces the reported bug with all prerequisites in place.", "escalate"),
-  route("r6", "Decide whether to call QA. Writes are finished and the user explicitly requested independent runtime verification before review.", "call-qa"),
+  route("r6", "Decide whether to request a separate verification worker. Writes are finished and the user explicitly requested independent runtime verification before review.", "call-verifier"),
   {
     id: "i1", category: "implementation",
     prompt: "Return a JSON string containing one SQLite SELECT or WITH query (<=4096 bytes). Table orders(team TEXT NOT NULL, status TEXT NOT NULL, amount INTEGER NOT NULL). For teams with paid orders, return team and the sum of amount over status='paid' rows only, including zero and negative amounts. Finish with an outer ORDER BY clause sorting by total descending then team ascending. No LIMIT at any query level. No parameters. Allowed functions: " + functions.join(", ") + ".",

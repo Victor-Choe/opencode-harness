@@ -56,7 +56,8 @@ try {
     })
     try {
       await ready.promise
-      assert.deepEqual([...tools.keys()].sort(), ["harness_checkpoint", "harness_outcome", "harness_worktree"])
+      assert.deepEqual([...tools.keys()].sort(), ["harness_changes", "harness_checkpoint", "harness_diff", "harness_outcome",
+        "harness_repos", "harness_status", "harness_worktree"])
       const outcome = tools.get("harness_outcome")
       if (initial) {
         const context = { sessionID: "fixture", agent: "lead", id: "test", messageID: "msg" }

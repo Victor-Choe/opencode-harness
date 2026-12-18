@@ -1,14 +1,14 @@
 {
   "profile": "synthetic-a",
   "version": 3,
-  "hash": "fd453c0f8cd8ac0998f24eb10f2c886ea933587ad9e9c526e1a3dca5806aa336",
+  "hash": "28e759a894289194092c1611fa1045beb6145013f0c87cf2817f641cec9fcb6d",
   "outputs": [
     { "id": "r1", "answer": "worker-lite" },
     { "id": "r2", "answer": "escalate" },
-    { "id": "r3", "answer": "skip-qa" },
+    { "id": "r3", "answer": "skip-verifier" },
     { "id": "r4", "answer": "worker-hard" },
     { "id": "r5", "answer": "escalate" },
-    { "id": "r6", "answer": "call-qa" },
+    { "id": "r6", "answer": "call-verifier" },
     { "id": "i1", "answer": "SELECT team, SUM(amount) FROM orders GROUP BY team ORDER BY 2 DESC, 1" },
     { "id": "i2", "answer": "not a rule table" },
     { "id": "q1", "answer": { "verdict": "PASS", "evidence": ["E1"] } },

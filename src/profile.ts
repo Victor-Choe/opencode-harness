@@ -2,7 +2,7 @@ import { createHash } from "node:crypto"
 import type { AgentInfo, SessionStepStarted } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin"
 
-const roles = ["lead", "orchestrator", "scout", "qa", "reviewer", "worker-lite", "worker", "worker-hard"]
+const roles = ["lead", "solo", "orchestrator", "scout", "qa", "reviewer", "worker-lite", "worker", "worker-hard"]
 
 function variant(value?: string) {
   // The host compares omission as "default"; p1 has always encoded omission as null.
@@ -19,6 +19,7 @@ export function fingerprint(agents: AgentInfo[]) {
   const rows = []
   for (const id of roles) {
     const matches = agents.filter(agent => agent.id === id)
+    if ((id === "qa" || id === "solo") && matches.length === 0) continue
     if (matches.length !== 1) return
     const { model, system, instructions, steps, permissions } = matches[0]!
     if (!model || typeof model.providerID !== "string" || !model.providerID

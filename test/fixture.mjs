@@ -38,7 +38,7 @@ export function clone() {
   for (const file of ["package.json", "scripts/migrate-h2.mjs", "scripts/install.mjs"])
     cpSync(file, join(root, file))
   for (const name of ["index", "metrics", "report", "rpc", "tui", "database", "usage", "outcomes", "profile",
-    "guard", "git", "checkpoint", "worktree", "sessions"])
+    "guard", "git", "checkpoint", "worktree", "sessions", "git-tools", "inspect", "patch"])
     cpSync(join(build, name + ".js"), join(root, "dist", name + ".js"))
   return { temp, root, cleanup: () => rmSync(temp, { recursive: true, force: true }) }
 }

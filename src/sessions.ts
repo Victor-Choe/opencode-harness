@@ -10,7 +10,7 @@ function group(agent?: string) {
 
 export async function checkDelegation(ctx: Plugin.Context, stop: AbortSignal, event: ToolHooks["execute.before"]) {
   try {
-    if (stop.aborted || (event.agent !== "lead" && event.agent !== "orchestrator")) return
+    if (stop.aborted || !["lead", "solo", "orchestrator"].includes(event.agent)) return
     const { agent, sessionID } = event.input as Record<string, unknown>
     if (!validID(sessionID) || typeof agent !== "string") return
     const requested = group(agent)

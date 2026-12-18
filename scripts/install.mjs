@@ -6,14 +6,14 @@ import { basename, dirname, join, relative, resolve, sep } from "node:path"
 // Never enumerate a workspace or move a whole .agent directory.
 export const managed = [
   ".agent/style.md", ".agent/protocol.md",
-  ...["lead", "orchestrator", "qa", "reviewer", "scout", "worker", "worker-hard", "worker-lite"]
+  ...["lead", "solo", "orchestrator", "reviewer", "scout", "worker", "worker-hard", "worker-lite"]
     .map(name => `.agent/roles/${name}.md`),
   ...["discovery", "escalation", "result", "review", "task"].map(name => `.agent/templates/${name}.md`),
 ]
 const directories = [".agent", ".agent/roles", ".agent/templates"]
 const config = "opencode.jsonc"
 const modules = ["index", "metrics", "report", "rpc", "tui", "database", "usage", "outcomes", "profile",
-  "guard", "git", "checkpoint", "worktree", "sessions"]
+  "guard", "git", "checkpoint", "worktree", "sessions", "git-tools", "inspect", "patch"]
 const outputs = modules.map(name => `dist/${name}.js`)
 const stat = path => fs.lstatSync(path, { throwIfNoEntry: false })
 

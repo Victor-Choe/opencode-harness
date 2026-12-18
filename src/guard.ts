@@ -1,4 +1,6 @@
 import { createHmac, randomBytes } from "node:crypto"
+import { realpathSync, statSync } from "node:fs"
+import { isAbsolute, relative } from "node:path"
 import { stripVTControlCharacters } from "node:util"
 import type { SessionPrompt } from "@opencode/plugin/promise/session"
 import { Error as ToolError, type ToolHooks } from "@opencode/plugin/promise/tool"
@@ -23,6 +25,29 @@ function remember<T>(map: Map<string, T>, key: string, value: T) {
 
 function record(value: unknown): value is Record<string, unknown> {
   return !!value && typeof value === "object" && !Array.isArray(value)
+}
+
+// MCP permissions match the tool name, not the path supplied to the server.
+export function checkNavigation(workspace: string, event: Before) {
+  const ast = event.tool === "astgrep_find_code"
+  if (!ast && (!event.tool.startsWith("codenav_lsp_") || event.tool === "codenav_lsp_workspace_symbols")) return
+  const input = record(event.input) ? event.input : {}
+  const path = ast ? input.project_folder : input.file_path
+  const invalid = new ToolError({ message: "Use an absolute source path inside the workspace (no hidden paths or symlinks)." })
+  if (typeof path !== "string" || !isAbsolute(path)) throw invalid
+  try {
+    const local = relative(workspace, path)
+    if (!local || local.split("/").some(p => p.startsWith(".") || p === "node_modules") ||
+        realpathSync(path) !== path || (ast ? !statSync(path).isDirectory() : !statSync(path).isFile())) throw invalid
+  } catch {
+    throw invalid
+  }
+  if (ast) {
+    if (!["typescript", "tsx", "javascript", "jsx", "python", "go"].includes(String(input.language)))
+      throw new ToolError({ message: "Specify language: typescript, tsx, javascript, jsx, python or go." })
+    const n = input.max_results
+    event.input = { ...input, max_results: typeof n === "number" && Number.isInteger(n) && n > 0 ? Math.min(n, 50) : 20 }
+  } else if (!/\.(?:[cm]?[jt]sx?|pyi?|go)$/.test(path) || path.includes(".env")) throw invalid
 }
 
 function normalize(text: string) {
@@ -175,7 +200,7 @@ export function failureGuard() {
         session.held = Math.max(session.held, level)
       } else if (level || session.held) {
         const prefix = session.held > level ? "Code Mode: " : ""
-        const halt = event.agent === "lead" ? leadStop : stop
+        const halt = event.agent === "lead" || event.agent === "solo" ? leadStop : stop
         append(event, prefix + (Math.max(session.held, level) === 2 ? halt : warn))
         session.held = 0
       }

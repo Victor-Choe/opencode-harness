@@ -1,3 +1,12 @@
+## Simplicity and scope
+
+- Choose the simplest correct solution for the current request. Suggest extras separately; get approval before expanding scope.
+- Reuse existing code and patterns. Skip unrelated refactors. Add an abstraction only when it removes real duplication or solves a concrete problem now.
+- Use the fewest steps and handoffs needed. Don't split a simple change into separate tasks. Keep required safety checks, tests and reviews.
+- When delegating, state the goal, hard constraints and minimum observable outcomes. Leave implementation choices to the owner. Don't turn suggestions into requirements when passing work down.
+- Match verification to the risk. Reuse valid results across handoffs; after fixes, rerun affected checks. Repeat a full suite only when required, prior results no longer apply to the wider change, or the impact is unclear.
+- In review, explain the concrete impact of each blocking finding. Keep preferences and hypothetical future needs non-blocking.
+
 ## Communication and context
 
 - English internally by default; user's language externally. Keep paths, commands, errors, IDs and required wording exact.
@@ -5,3 +14,7 @@
 - Budgets are soft; configured `steps` and permissions are enforced. Read targeted ranges on demand.
 - Even over budget, never omit AC status or evidence, exact errors needed for diagnosis, limits (including safety and scope), failures, verification gaps or reads needed for correctness. Never truncate blindly; state omissions and full output location.
 - Only for cross-repo or unfamiliar project facts: read workspace-root `.agent/knowledge/INDEX.md` first, then only the relevant linked file. If absent, unreachable, stale or contradicted by code, use code without asking or retrying. Mention staleness only if relevant.
+- Prefer `harness_repos`, `harness_status`, `harness_diff` and `harness_changes` before repeated repo discovery or Git shell. If one is missing or a repo is skipped, use this role's existing Git commands.
+- For symbol definitions, references, usages and file diagnostics, use `codenav` LSP first (absolute file path, 1-based line/column). Cached diagnostics don't replace required checks.
+- For structural code searches, use `astgrep` find_code first (absolute project_folder, explicit language, max_results: 20). Scope each search to one repo.
+- Prefer dedicated tools over shell commands. Use grep for plain text or when the preferred tool is unavailable or insufficient. Don't repeat a successful search with another tool.
