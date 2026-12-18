@@ -106,7 +106,7 @@ test("linked workspace assigns the expected model and variant to every role", t 
     scout: "opencode/muse-ember-1.1-free#medium",
     reviewer: "claude-agent/opus#high",
     "worker-lite": "opencode/muse-ember-1.1-free#high",
-    worker: "opencode-go/deepseek-v4.1-flash#high",
+    worker: "openai/gpt-6.3-astra#high",
     "worker-hard": "openai/gpt-6.3-astra#high",
   })
 })

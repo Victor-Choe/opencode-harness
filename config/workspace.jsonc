@@ -293,7 +293,7 @@
     "worker": {
       "description": "Default for feature implementation, bug fixes, diagnosis, tests and refactoring.",
       "mode": "subagent",
-      "model": "opencode-go/deepseek-v4.1-flash#high",
+      "model": "openai/gpt-6.3-astra#high",
       "steps": 80,
       "permissions": [
         { "action": "subagent", "resource": "*", "effect": "deny" },

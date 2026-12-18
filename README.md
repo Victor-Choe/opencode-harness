@@ -164,7 +164,7 @@ npm run check:tools
 | **solo** | `openai/gpt-6.3-astra#high` | 직접 탐색·구현·검사·응답 | 허용 | 공통 | `scout`, `reviewer`, `orchestrator` |
 | **orchestrator** | `claude-agent/opus#high` | 복합·장기 작업 조율, 계획·체크포인트 관리 | `.agent/plans/*.md` | 차단 | 자신 외 5종 |
 | **worker-lite** | `opencode/muse-ember-1.1-free#high` | 고정 검사·빌드·로그·버전 수정 | `VERSION`, `version.txt` | 고정 Git·검사·빌드 | 차단 |
-| **worker** | `opencode-go/deepseek-v4.1-flash#high` | 일반 구현·버그 수정·테스트 | 허용 | 공통 | 차단 |
+| **worker** | `openai/gpt-6.3-astra#high` | 일반 구현·버그 수정·테스트 | 허용 | 공통 | 차단 |
 | **worker-hard** | `openai/gpt-6.3-astra#high` | 고난도 설계·디버깅·승급 처리 | 허용 | 공통 | 차단 |
 | **scout** | `opencode/muse-ember-1.1-free#medium` | 읽기 전용 코드·웹 탐색 | 차단 | 차단 | 차단 |
 | **reviewer** | `claude-agent/opus#high` | 읽기 전용 독립 코드 리뷰 | 차단 | 고정 Git 조회 | 차단 |
