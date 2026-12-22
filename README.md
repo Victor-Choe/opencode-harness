@@ -198,7 +198,8 @@ npm run check:tools
 - 전제: Git, [uv](https://docs.astral.sh/uv/), Go 모듈이 있으면 Go 툴체인. 실행 파일은 `~/.local/share/opencode-harness/`에, 생성된 언어 서버 설정은 clone의 `data/navigation/`에 둡니다.
 - `workspace/.opencode/opencode.jsonc`에 빠진 `codenav`와 `astgrep`만 추가하며 `codemode: false`로 직접 노출합니다. 기존 서버 설정은 유지하므로, 이전 환경의 절대 경로가 있는 파일을 복사하지 말고 새 WSL에서 설치하세요.
 - 워크스페이스 루트와 바로 아래 프로젝트에서 언어 설정을 찾습니다. Pyright와 TypeScript 언어 서버를 설치하고 `go.mod`/`go.work`가 있으면 `gopls`도 설치합니다. 프로젝트 추가 후 `npm run setup:tools`를 다시 실행하세요.
-- Ruff와 ESLint는 프로젝트가 선언한 버전을 사용합니다. 누락 시 해당 저장소의 잠금 파일에 맞춰 의존성을 설치하세요(예: `uv sync --frozen`, `pnpm install --frozen-lockfile`, Yarn 1 `yarn install --frozen-lockfile`). `npm run check:tools`는 설치·등록 경로만 확인합니다. MCP 연결은 워크스페이스에서 `opencode mcp list`로 확인하세요.
+- Python 프로젝트(`pixi.toml` 포함)에서는 Pyright용 `python`과 `ruff`를 **각각** `.venv/bin` → `.pixi/envs/dev/bin` → `.pixi/envs/default/bin` 순서로 찾습니다. 환경을 만들거나 바꿨다면 `npm run setup:tools`로 하네스가 관리하는 Pyright 설정을 갱신하세요. 기존 사용자 지정 `codenav` 설정은 덮어쓰지 않습니다.
+- `npm run check:tools`는 설치·등록 경로만 확인합니다. 프로젝트에 Ruff 설정이 있지만 실행 파일이 없으면 `WARN`만 표시합니다. ESLint나 필수 도구가 없으면 검사가 실패합니다. 프로젝트 의존성은 자동 설치하지 않으므로 각 저장소의 잠금 파일과 환경에 맞춰 설치하세요(예: Pixi `dev` 환경은 `pixi install -e dev`, uv는 `uv sync --frozen`). MCP 연결은 워크스페이스에서 `opencode mcp list`로 확인하세요.
 
 - `codenav`: [lsp-mcp-server](https://github.com/ProfessioneIT/lsp-mcp-server) `1.1.28`. 정의·참조·파일/워크스페이스 심볼·진단만 허용합니다. 절대 경로와 1부터 시작하는 행·열을 사용합니다. 파일을 먼저 조회하면 언어 서버가 시작됩니다. 워크스페이스 심볼은 실행 중인 서버의 의존성도 포함할 수 있습니다.
 - `astgrep`: [ast-grep-mcp](https://github.com/ast-grep/ast-grep-mcp)의 `ast-grep-server`를 [공식 CLI](https://ast-grep.github.io/)와 연결합니다(`AST_GREP_PATH`). `find_code`에 검색할 하위 디렉터리의 절대 경로와 언어를 지정합니다. 기본 20건, 최대 50건입니다.

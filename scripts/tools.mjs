@@ -1,6 +1,6 @@
 // Install shared navigation tools, leaving project dependencies to their own lockfiles.
 import { execFileSync } from "node:child_process"
-import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, writeFileSync } from "node:fs"
+import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { applyEdits, modify, parse } from "jsonc-parser"
@@ -33,29 +33,38 @@ export function mergeServers(text, servers) {
   return text
 }
 
+const pythonBins = [".venv/bin", ".pixi/envs/dev/bin", ".pixi/envs/default/bin"]
+const pythonToml = ["pyproject.toml", "pixi.toml"]
+const pythonManifests = [...pythonToml, "setup.py", "requirements.txt"]
+
 export function projects(workspace) {
-  const python = {}, linters = []
+  const python = {}, linters = [], missingRuff = []
   let go = false
   const dirs = readdirSync(workspace, { withFileTypes: true })
     .filter(d => d.isDirectory() && !d.name.startsWith(".") && d.name !== "node_modules")
   for (const root of [workspace, ...dirs.map(d => join(workspace, d.name))]) {
     const has = file => existsSync(join(root, file))
     if (has("go.mod") || has("go.work")) go = true
-    if (has("pyproject.toml") || has("requirements.txt") || has("setup.py")) {
-      if (has(".venv/bin/python")) python[root] = { python: { pythonPath: join(root, ".venv/bin/python") } }
-      if (has("ruff.toml") || has(".ruff.toml") || (has("pyproject.toml") && /\bruff\b/i.test(read(join(root, "pyproject.toml")))))
-        linters.push(join(root, ".venv/bin/ruff"))
+    if (pythonManifests.some(has)) {
+      const find = name => pythonBins.map(bin => join(root, bin, name)).find(executable)
+      const pythonPath = find("python")
+      if (pythonPath) python[root] = { python: { pythonPath } }
+      const ruff = find("ruff")
+      if (ruff) linters.push(ruff)
+      else if (has("ruff.toml") || has(".ruff.toml")
+        || pythonToml.some(file => has(file) && /\bruff\b/i.test(read(join(root, file)))))
+        missingRuff.push(root)
     }
     if (has("package.json")) {
       const pkg = JSON.parse(read(join(root, "package.json")))
       if (pkg.devDependencies?.eslint || pkg.dependencies?.eslint) linters.push(join(root, "node_modules/.bin/eslint"))
     }
   }
-  return { go, python, linters }
+  return { go, python, linters, missingRuff }
 }
 
 function executable(path) {
-  try { accessSync(path, constants.X_OK); return true } catch { return false }
+  try { accessSync(path, constants.X_OK); return statSync(path).isFile() } catch { return false }
 }
 
 export function setup(workspace, home, apply) {
@@ -72,7 +81,7 @@ export function setup(workspace, home, apply) {
   if (original && (!original.isFile() || original.nlink !== 1)) throw new Error(`Expected regular file: ${local}`)
   const text = original ? read(local) : json({ $schema: "https://opencode.ai/config.json" })
   const current = registered(text)
-  const { go, python, linters } = projects(workspace)
+  const { go, python, linters, missingRuff } = projects(workspace)
   const toolBin = join(base, "bin")
   const defaults = {
     codenav: { codemode: false, type: "local", protocol: "legacy", cwd: nav,
@@ -98,7 +107,7 @@ export function setup(workspace, home, apply) {
       mkdirSync(join(config, "lsp-mcp"), { recursive: true, mode: 0o700 })
       writeFileSync(lsp, json({ servers: [
         { id: "python", command: "pyright-langserver", args: ["--stdio"], extensions: [".py", ".pyi"],
-          languageIds: ["python"], rootPatterns: ["pyproject.toml", "setup.py", "requirements.txt", ".git"],
+          languageIds: ["python"], rootPatterns: [...pythonManifests, ".git"],
           workspaceConfigurations: python },
         { id: "typescript", command: "typescript-language-server", args: ["--stdio"],
           extensions: [".ts", ".tsx", ".js", ".jsx"],
@@ -127,6 +136,8 @@ export function setup(workspace, home, apply) {
       && executable(astgrep.environment?.AST_GREP_PATH) && astgrep.enabled !== false,
   }
   if (go) checks.gopls = find("gopls")
+  for (const root of missingRuff)
+    console.warn(`WARN Ruff not found in ${root} (checked ${pythonBins.join(", ")})`)
   for (const path of linters) {
     if (apply) {
       if (!executable(path)) console.log(`Install project dependencies for ${path}`)
