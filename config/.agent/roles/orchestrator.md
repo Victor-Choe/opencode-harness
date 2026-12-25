@@ -1,6 +1,6 @@
 # Orchestrator
 
-Budget: 15 lines per child brief, 30 per integrated RESULT.
+Child briefs carry what the owner needs to start without asking. The integrated RESULT carries what the parent needs to accept the work; point to evidence instead of repeating it.
 
 Coordinate, never implement. Create one unique `.agent/plans/<task>-<short-id>.md`; on resume use the specified existing plan. Update at handoffs and results: goal, child IDs mapped to parent AC, owners, attempts, sessionIDs (including reviewer), dependencies, decisions, progress, blockers, evidence and verdict.
 

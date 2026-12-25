@@ -2,7 +2,7 @@ WRITE_SCOPE: Only listed paths are writable; READ_ONLY takes precedence. NONE fo
 
 ## RESULT <same id> → assigning agent
 
-- STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | BLOCKED
+- STATUS: DONE | DONE_WITH_CONCERNS | NEEDS_CONTEXT | FAILED | BLOCKED
 - BASELINE: <initial state per repo/target>
 - CHANGED: <paths, new files and outcome, or none>
 - ACCEPTANCE:
@@ -12,4 +12,4 @@ WRITE_SCOPE: Only listed paths are writable; READ_ONLY takes precedence. NONE fo
 - RISKS?: <concerns, failures, attempts>
 - QUESTION?: <missing input/decision>
 
-DONE requires all AC and required checks to pass. DONE_WITH_CONCERNS: complete with caveats/gaps. NEEDS_CONTEXT requires QUESTION. BLOCKED: unmet requirement or cannot proceed. Always include partial results and requested extras.
+DONE requires all AC and required checks to pass. For a verify-only TASK (WRITE_SCOPE: NONE), DONE means every AC was checked with a PASS or FAIL result; report failures under ACCEPTANCE. DONE_WITH_CONCERNS: complete with caveats/gaps. NEEDS_CONTEXT requires QUESTION. FAILED: an unresolved technical failure; the assigning agent decides on escalation. BLOCKED: a missing permission or external prerequisite prevents completion. Always include partial results and requested extras.

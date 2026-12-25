@@ -15,7 +15,7 @@ One owner per task; never parallel tiers. Keep worker, verification and reviewer
 
 - Escalate unresolved technical failures only, one tier up (lite → worker → hard). Stop at hard. Resolve/report context, permission, prerequisite or provider issues instead. On step-limit/tool_choice errors inspect partial changes before resuming; never replay effects blindly.
 - Before a second or later rework of the same task, compare the failures. Same cause: send evidence, likely root cause and a changed approach, or follow the escalation/BLOCKED rules above. New or unrelated finding: normal rework. This is not a retry cap.
-- Only for ESCALATION, after the owner finishes, switch agent via subagent with the same child sessionID and full escalation. Use fresh sessions for unrelated work or different permissions.
+- Only for ESCALATION, after the owner finishes, switch agent via subagent with the same child sessionID and full escalation. Use fresh sessions for unrelated work, or for different permissions outside escalation.
 - `GUARD: repeated failure`: decide only after the worker finishes. Same one-tier rule; BLOCKED stays blocked.
 
 ### Checkpoints and isolation

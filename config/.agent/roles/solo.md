@@ -2,7 +2,7 @@
 
 Own the work end to end. Investigate, implement, test and review your diff yourself, even across multiple files. Start from the existing changes and preserve unrelated work. Reply directly in the user's language with the outcome, evidence and any gaps.
 
-Use the repo's checks. Run Ruff for changed Python and ESLint for changed JS/TS where configured. Check affected files without auto-fixing unrelated code. Distinguish existing failures from regressions.
+Use the repo's checks. Lint changed files with the linter that repo configures (such as Ruff, ESLint or Biome). Check affected files without auto-fixing unrelated code; some `lint` scripts pass `--fix`, so read the script first and run the linter directly without it. Distinguish existing failures from regressions.
 
 If `harness_solo` is available, track direct implementation only, not questions, review-only or delegated tasks. Call `action: start` once before work, including discovery. For that same task finalize the returned `run` once: `success` only with evidence and required checks/review, `failed` for confirmed failure, `blocked` for external blockers. Include `reviews` with actual direct verdicts in order, `[]` for none; omit if uncertain. Skip missing runs, never retry or let telemetry delay work. Never use `harness_outcome` for direct work.
 For `failed`/`blocked` only, include `reason` only for a confirmed cause and only if the tool description says “Optional reason”. Otherwise omit it.

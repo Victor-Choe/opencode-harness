@@ -310,13 +310,13 @@ test("effective workspace permissions protect env reads and bound worker-lite op
 test("installed roles have soft context budgets without sacrificing evidence or required review", t => {
   const { agents, prompt } = effectiveWorkspace(t)
   const budgets = {
-    lead: /Budget: 20 lines per delegation/,
-    orchestrator: /Budget: 15 lines per child brief, 30 per integrated RESULT/,
+    lead: /Each delegation carries what the assignee needs to start without asking/,
+    orchestrator: /Child briefs carry what the owner needs to start without asking.*integrated RESULT carries what the parent needs to accept the work/,
     scout: /Budget: 60 lines per read, 15 steps/,
-    reviewer: /Budget: 4 lines per finding; report all material findings/,
+    reviewer: /Budget: as many lines as each finding's failing scenario, impact and fix need; report all material findings/,
     "worker-lite": /Budget: 8 log lines per check in RESULT, 15 steps/,
     worker: /Budget: start with 100 lines per read/,
-    "worker-hard": /Budget: 25 lines per RESULT/,
+    "worker-hard": /Budget: as many lines as the cause, the fix's tradeoffs and the evidence per AC need/,
   }
   for (const [id, budget] of Object.entries(budgets)) {
     const system = prompt(id)
@@ -329,8 +329,8 @@ test("installed roles have soft context budgets without sacrificing evidence or 
   assert.match(prompt("worker"), workerOnly)
   for (const id of ["worker-lite", "worker-hard"]) {
     const applicable = prompt(id).replace(workerOnly, "")
-    assert.deepEqual(applicable.match(/\d+ (?:lines per RESULT|log lines per check)/g),
-      [id === "worker-lite" ? "8 log lines per check" : "25 lines per RESULT"], id)
+    assert.deepEqual(applicable.match(/\d+ (?:lines per RESULT|log lines per check)/g) ?? [],
+      id === "worker-lite" ? ["8 log lines per check"] : [], id)
   }
   for (const id of ["scout", "worker-lite"]) assert.equal(agents[id].steps, 30)
   for (const id of ["lead", "orchestrator", "worker-lite", "worker", "worker-hard"]) {
