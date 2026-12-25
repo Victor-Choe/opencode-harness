@@ -10,6 +10,7 @@
     "./rpc": "./dist/rpc.js"
   },
   "scripts": {
+    "check:setup": "node scripts/install.mjs --check",
     "setup": "node scripts/install.mjs --apply",
     "setup:all": "npm run setup && npm run setup:tools",
     "setup:tools": "node scripts/tools.mjs --apply",

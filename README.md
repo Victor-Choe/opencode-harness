@@ -19,7 +19,7 @@ OpenCode V2.5.1용 **멀티 에이전트 설정**(`config/`)과 **작업 지원�
 
 ## 빠른 시작
 
-> **전제**: Linux, Node.js 24.22+, npm, 본인 전용 로컬 작업 폴더. 홈 디렉터리·전역 설정·Git 저장소 루트 안에는 설치하지 마세요.
+> **전제**: Linux, Node.js 24.22+, npm, Git, 본인 전용 로컬 작업 폴더. 홈 디렉터리 자체나 전역 설정 폴더, Git 저장소 루트를 `workspace/`로 쓰지 마세요. MCP까지 설치하려면 `uv`도 필요하며 Go 프로젝트가 있으면 Go 툴체인도 필요합니다.
 
 적용할 프로젝트들과 나란히 `opencode-harness` 이름으로 clone합니다.
 
@@ -27,27 +27,53 @@ OpenCode V2.5.1용 **멀티 에이전트 설정**(`config/`)과 **작업 지원�
 workspace/
 ├── opencode-harness/    ← 이 이름 필수 (config/, dist/, data/)
 ├── opencode.jsonc       → opencode-harness/config/workspace.jsonc
+├── .opencode/opencode.jsonc  ← 선택 설치한 MCP 등록
 ├── .agent/              → roles/*, templates/*, style.md, protocol.md 상대 링크
 ├── repo-a/
 └── repo-b/
 ```
 
 ```sh
-cd workspace/opencode-harness
+cd /path/to/workspace
+git clone https://github.com/Victor-Choe/opencode-harness.git
+cd opencode-harness
 
-# 1. 교체 대상 미리 확인 (읽기 전용)
-node scripts/install.mjs --check
-
-# 2. 기존 설정을 백업하고 하네스 + 코드 탐색 도구 설치 (Git, uv, Go 프로젝트는 Go 필요)
-npm run setup:all
-# 3. 등록 경로·실행 파일 점검
-npm run check:tools
+# 1. 의존성 설치 전에도 실행 가능. 링크 교체 대상과 MCP 기본 경로 확인
+npm run check:setup
 ```
+
+### 기존 설정이 있는 경우
+
+설치 기준은 **clone의 상위 폴더**(`workspace/`)입니다. `check:setup`은 읽기 전용이며 설정을 병합하거나 파일을 만들지 않습니다.
+
+| 기존 파일 | 설치 동작 |
+|---|---|
+| `workspace/opencode.json` | `Conflicting config`로 **빌드 전 중단**. 원본을 이동·수정하지 않으며 `setup:all`의 MCP 단계도 실행되지 않습니다. 두 확장자가 모두 있어도 중단합니다. |
+| `workspace/opencode.jsonc` | `replace`이면 `setup` 시 `workspace/.opencode-harness-XXXXXX/opencode.jsonc.before`에 백업하고 **하네스 링크로 교체**합니다. 기존 설정은 병합되지 않습니다. 이미 올바른 링크면 유지합니다. |
+| `workspace/repo-a/opencode.json` 또는 `.jsonc` | 변경하지 않습니다. 그 프로젝트에서 OpenCode를 열면 하위 설정이 같은 항목을 재정의할 수 있습니다. |
+| `workspace/.opencode/opencode.jsonc` | `setup`은 변경하지 않습니다. MCP 설치 시 이 파일에 없는 `codenav`·`astgrep`만 추가합니다. |
+| `workspace/.opencode/opencode.json` | MCP 설치기가 읽거나 병합하지 않습니다. 별도 `.jsonc`가 생길 수 있으므로 동명 서버 충돌을 먼저 확인하세요. |
+
+기존 설정을 유지하려면 `.json`을 단순히 `.jsonc`로 바꾸지 마세요. 프로젝트 안에 있는 설정은 그대로 두고 **프로젝트와 나란히** 하네스를 설치하세요. 워크스페이스 루트 설정까지 유지해야 한다면 자동 교체를 진행하지 말고 전용 작업 폴더를 사용하세요. [OpenCode V2 설정 우선순위](https://opencode.ai/docs/config)에 따라 `.opencode/`의 설정은 일반 폴더의 설정보다 나중에 적용됩니다.
+
+### 설치 선택
+
+이 clone을 사용 중인 OpenCode 호스트를 모두 중지한 후 아래 **둘 중 하나만** 실행합니다.
+
+```sh
+# A. 하네스만 설치 (MCP 설치·등록 없음)
+npm run setup
+
+# B. 하네스 설치 후 코드 탐색 MCP 2개도 설치
+npm run setup:all
+```
+
+나중에 MCP만 추가하거나 MCP 단계에서 실패했다면 `npm run setup:tools`를 실행하세요. 두 단계는 독립적이라 MCP 설치 실패가 앞서 완료된 하네스 설치를 되돌리지는 않습니다. `npm run check:tools`는 설치 후 등록 경로와 실행 파일을 검사합니다.
 
 > **기존 설치 업데이트**: 링크된 설정과 프롬프트는 새 플러그인을 활성화하기 전에도 반영됩니다. 명령이 보여도 도구가 없을 수 있습니다. 플러그인 변경은 위처럼 모든 호스트를 중지하고 `npm run setup` 후 다시 열어야 적용됩니다. 도구가 없으면 호출을 반복하지 않고 각 역할의 기존 Git 명령을 사용하며, 계획만 수동으로 관리하고 격리는 시작하지 않습니다.
 
 ### 적용 확인
-1. `node scripts/install.mjs --check`에서 16개 대상이 모두 `unchanged`인지 확인합니다.
+1. `npm run check:setup`에서 16개 대상이 모두 `unchanged`인지 확인합니다.
 2. **`workspace/` 루트**에서 OpenCode TUI를 엽니다. 다른 디렉터리에서 세션을 열면 통계가 나뉩니다.
 3. 에이전트 선택기에서 **`lead`**(기본, 위임 중심) 또는 **`solo`**(직접 개발)를 선택합니다. 기존 세션은 별도로 선택한 모델이 유지될 수 있습니다. **`/harness-stats`**에서 사용량을 확인합니다.
 4. 실제 적용 권한은 작업 위치에서 `opencode debug agents`로 확인할 수 있습니다.
@@ -196,9 +222,15 @@ npm run check:tools
 
 ### 공통 개발 도구 (Linux / WSL)
 
-새 환경은 `npm run setup:all`로 설치합니다. `npm run setup`은 하네스와 Git 도구만, `npm run setup:tools`는 코드 탐색 도구만 설치합니다. 후자는 하네스 설치 후에도 별도로 실행할 수 있습니다.
+`npm run setup:all` 또는 하네스 설치 후 `npm run setup:tools`로 추가하는 **로컬 MCP는 두 개**입니다. 등록 파일은 `workspace/.opencode/opencode.jsonc`이며 전역 OpenCode 설정에 등록하지 않습니다.
 
-- 전제: Git, [uv](https://docs.astral.sh/uv/), Go 모듈이 있으면 Go 툴체인. 실행 파일은 `~/.local/share/opencode-harness/`에, 생성된 언어 서버 설정은 clone의 `data/navigation/`에 둡니다.
+| MCP | 기능 | 새 설치의 기본 실행 파일 |
+|---|---|---|
+| `codenav` | LSP 기반 정의·참조·심볼 탐색, 진단 | `~/.local/share/opencode-harness/navigation/node_modules/lsp-mcp-server/dist/index.js` (Node로 실행) |
+| `astgrep` | AST 패턴으로 코드 구조 검색 | `~/.local/share/opencode-harness/bin/ast-grep-server` |
+
+LSP 설정은 `workspace/opencode-harness/data/navigation/lsp-mcp/config.json`, `ast-grep` CLI는 `~/.local/share/opencode-harness/navigation/node_modules/.bin/ast-grep`입니다. 기존에 같은 이름으로 등록했다면 실제 경로는 다를 수 있습니다. 등록 파일의 `mcp.servers`에서 `cwd`와 `command`를 확인하세요. 다른 위치의 전역·프로젝트 설정까지 합쳐서 중복 여부를 검사하지는 않습니다.
+
 - `workspace/.opencode/opencode.jsonc`에 빠진 `codenav`와 `astgrep`만 추가하며 `codemode: false`로 직접 노출합니다. 기존 서버 설정은 유지하므로, 이전 환경의 절대 경로가 있는 파일을 복사하지 말고 새 WSL에서 설치하세요.
 - 워크스페이스 루트와 바로 아래 프로젝트에서 언어 설정을 찾습니다. Pyright와 TypeScript 언어 서버를 설치하고 `go.mod`/`go.work`가 있으면 `gopls`도 설치합니다. 프로젝트 추가 후 `npm run setup:tools`를 다시 실행하세요.
 - Python 프로젝트(`pixi.toml` 포함)에서는 Pyright용 `python`과 `ruff`를 **각각** `.venv/bin` → `.pixi/envs/dev/bin` → `.pixi/envs/default/bin` 순서로 찾습니다. 환경을 만들거나 바꿨다면 `npm run setup:tools`로 하네스가 관리하는 Pyright 설정을 갱신하세요. 기존 사용자 지정 `codenav` 설정은 덮어쓰지 않습니다.

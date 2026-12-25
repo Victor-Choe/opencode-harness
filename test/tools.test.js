@@ -78,10 +78,12 @@ test("missing declared Ruff only warns, but missing ESLint still fails check", t
   mkdirSync(join(root, ".opencode"))
   for (const cmd of ["git", "pyright-langserver", "typescript-language-server"])
     symlinkSync(process.execPath, join(root, cmd))
-  writeFileSync(join(root, ".opencode/opencode.jsonc"), JSON.stringify({ mcp: { servers: {
+  const local = join(root, ".opencode/opencode.jsonc")
+  const servers = {
     codenav: { codemode: false, command: ["node", process.execPath], environment: { PATH: root } },
     astgrep: { codemode: false, command: [process.execPath], environment: { AST_GREP_PATH: process.execPath } },
-  } } }))
+  }
+  writeFileSync(local, JSON.stringify({ mcp: { servers } }))
   writeFileSync(join(root, "pyproject.toml"), "[tool.ruff]")
   mkdirSync(join(root, "api"))
   writeFileSync(join(root, "api/pixi.toml"), '[dependencies]\nruff = "*"')
@@ -90,6 +92,12 @@ test("missing declared Ruff only warns, but missing ESLint still fails check", t
   assert.equal(setup(root, root, false), true)
   assert.equal(warnings.mock.callCount(), 2)
   assert.match(warnings.mock.calls[0].arguments[0], /Ruff/)
+  for (const name of ["codenav", "astgrep"]) {
+    const disabled = { ...servers, [name]: { ...servers[name], disabled: true } }
+    writeFileSync(local, JSON.stringify({ mcp: { servers: disabled } }))
+    assert.equal(setup(root, root, false), false)
+  }
+  writeFileSync(local, JSON.stringify({ mcp: { servers } }))
   writeFileSync(join(root, "package.json"), '{"devDependencies":{"eslint":"^9"}}')
   assert.equal(setup(root, root, false), false)
 })

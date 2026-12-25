@@ -17,6 +17,18 @@ const modules = ["index", "metrics", "report", "rpc", "tui", "database", "usage"
 const outputs = modules.map(name => `dist/${name}.js`)
 const stat = path => fs.lstatSync(path, { throwIfNoEntry: false })
 
+// The dry run must work in a fresh clone, before jsonc-parser is installed.
+export function navigationPaths(workspace, home) {
+  const base = join(home, ".local/share/opencode-harness")
+  const nav = join(base, "navigation")
+  const config = join(workspace, "opencode-harness/data/navigation")
+  const dir = join(workspace, ".opencode")
+  return {
+    base, nav, config, dir, local: join(dir, "opencode.jsonc"),
+    lsp: join(config, "lsp-mcp/config.json"), ast: join(base, "bin/ast-grep-server"),
+  }
+}
+
 function directory(path, optional = false) {
   const info = stat(path)
   if (!info && optional) return false
@@ -45,7 +57,10 @@ function location(root) {
   directory(parent)
   directory(root)
   if (stat(join(parent, ".git"))) throw new Error("Expected a shared workspace, not a Git checkout")
-  for (const path of [join(parent, "opencode.json"), join(root, "opencode.json"), join(root, config)])
+  const existing = join(parent, "opencode.json")
+  if (stat(existing)) throw new Error(`Conflicting config: ${existing}\n` +
+    "No automatic merge or replacement of opencode.json. Keep it in its project and install beside the project in a dedicated workspace. See README: 기존 설정이 있는 경우.")
+  for (const path of [join(root, "opencode.json"), join(root, config)])
     if (stat(path)) throw new Error(`Conflicting config: ${path}`)
   return parent
 }
@@ -217,6 +232,13 @@ if (import.meta.main) {
     const { parent, entries } = preflight(root)
     console.log(`Target: ${parent}`)
     for (const { file, link, action } of entries) console.log(`${file}: ${action} -> ${link}`)
+    if (entries.some(entry => entry.file === config && entry.action === "replace"))
+      console.warn("WARNING: setup backs up and replaces opencode.jsonc. Existing settings are NOT merged.")
+    if (mode === "--check") {
+      const { nav, local, lsp, ast } = navigationPaths(parent, homedir())
+      console.log("Optional MCP defaults (setup:all / setup:tools only; existing local entries take precedence):")
+      console.log(`Registration: ${local}\ncodenav: ${nav}/node_modules/lsp-mcp-server/dist/index.js\nLSP config: ${lsp}\nastgrep: ${ast}`)
+    }
     if (mode === "--apply") install(root)
   } catch (error) {
     console.error(error.message)

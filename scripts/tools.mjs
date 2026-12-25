@@ -4,6 +4,7 @@ import { accessSync, constants, existsSync, lstatSync, mkdirSync, readdirSync, r
 import { homedir } from "node:os"
 import { join, resolve } from "node:path"
 import { applyEdits, modify, parse } from "jsonc-parser"
+import { navigationPaths } from "./install.mjs"
 
 const packages = ["lsp-mcp-server@1.1.28", "pyright@1.1.414", "typescript@5.9.3",
   "typescript-language-server@6.1.0", "@ast-grep/cli@0.51.4"]
@@ -68,14 +69,8 @@ function executable(path) {
 }
 
 export function setup(workspace, home, apply) {
-  const base = join(home, ".local/share/opencode-harness")
-  const nav = join(base, "navigation")
+  const { base, nav, config, lsp, ast, dir, local } = navigationPaths(workspace, home)
   const bin = join(nav, "node_modules/.bin")
-  const config = join(workspace, "opencode-harness/data/navigation")
-  const lsp = join(config, "lsp-mcp/config.json")
-  const ast = join(base, "bin/ast-grep-server")
-  const dir = join(workspace, ".opencode")
-  const local = join(dir, "opencode.jsonc")
   if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`Expected directory: ${dir}`)
   const original = lstatSync(local, { throwIfNoEntry: false })
   if (original && (!original.isFile() || original.nlink !== 1)) throw new Error(`Expected regular file: ${local}`)
@@ -129,11 +124,11 @@ export function setup(workspace, home, apply) {
   const checks = {
     Git: find("git"),
     codenav: codenav?.codemode === false && !!codenav.command?.[1]
-      && existsSync(resolve(codenav.cwd || workspace, codenav.command[1])) && codenav.enabled !== false,
+      && existsSync(resolve(codenav.cwd || workspace, codenav.command[1])) && !codenav.disabled && codenav.enabled !== false,
     Pyright: find("pyright-langserver"),
     TypeScript: find("typescript-language-server"),
     astgrep: astgrep?.codemode === false && executable(astgrep.command?.[0])
-      && executable(astgrep.environment?.AST_GREP_PATH) && astgrep.enabled !== false,
+      && executable(astgrep.environment?.AST_GREP_PATH) && !astgrep.disabled && astgrep.enabled !== false,
   }
   if (go) checks.gopls = find("gopls")
   for (const root of missingRuff)

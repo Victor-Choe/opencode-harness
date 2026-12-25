@@ -1,5 +1,5 @@
 import assert from "node:assert/strict"
-import { execFileSync } from "node:child_process"
+import { execFileSync, spawnSync } from "node:child_process"
 import fs, {
   cpSync, existsSync, linkSync, lstatSync, mkdirSync, readFileSync, readdirSync,
   readlinkSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync,
@@ -453,6 +453,34 @@ test("resolved config has no qa agent, route, permission or labeling guidance", 
   assert.doesNotMatch(task.split("## DISCOVERY")[0], /OUTCOME_TASK/)
   assert.match(task, /## REVIEW <id> → reviewer[\s\S]*- OUTCOME_TASK\?: <covered tasks>/)
   assert.match(read(join(parent, "opencode-harness", source(qa))), /^> Deprecated:/)
+})
+
+test("setup preview distinguishes conflicting JSON from JSONC replacement without touching either", t => {
+  const { root, parent } = workspace(t)
+  const home = `${parent}-home`
+  const preview = () => spawnSync(process.execPath, ["scripts/install.mjs", "--check"], {
+    cwd: root, encoding: "utf8", env: { ...process.env, HOME: home },
+  })
+  const json = join(parent, "opencode.json")
+  write(json, "private-json")
+  write(join(parent, config), "private-jsonc")
+  const conflict = preview()
+  assert.equal(conflict.status, 1)
+  assert.match(conflict.stderr, /Conflicting config: .*opencode\.json\nNo automatic merge or replacement/)
+  assert.throws(() => install(root, () => assert.fail("must stop before build")), /Conflicting config/)
+  assert.equal(read(json), "private-json")
+  rmSync(json)
+  assert.equal(JSON.parse(read(join(root, "package.json"))).scripts["check:setup"], "node scripts/install.mjs --check")
+  const { stdout, stderr, status } = preview()
+  assert.equal(status, 0)
+  assert.match(stderr, /backs up and replaces opencode\.jsonc.*NOT merged/)
+  assert.ok(stdout.includes(join(parent, ".opencode/opencode.jsonc")))
+  assert.ok(stdout.includes(join(home, ".local/share/opencode-harness/navigation/node_modules/lsp-mcp-server/dist/index.js")))
+  assert.ok(stdout.includes(join(home, ".local/share/opencode-harness/bin/ast-grep-server")))
+  assert.ok(stdout.includes(join(root, "data/navigation/lsp-mcp/config.json")))
+  assert.doesNotMatch(stdout + stderr + conflict.stderr, /private-json/)
+  assert.equal(read(join(parent, config)), "private-jsonc")
+  assert.deepEqual(readdirSync(parent).sort(), ["opencode-harness", config])
 })
 
 test("dry run is read-only; linked workspace survives relocation, including clone and config descendants", t => {
