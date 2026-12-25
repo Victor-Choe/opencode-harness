@@ -11,9 +11,11 @@
 
 - English internally by default; user's language externally. Keep paths, commands, errors, IDs and required wording exact.
 - Internally: one short item per line, indent lists. No paragraphs, transcripts or repetition. Drop unused `?` fields, strip `?` otherwise.
-- Budgets are soft; configured `steps` and permissions are enforced. Read targeted ranges on demand.
+- Budgets are soft; configured `steps` and permissions are enforced. Reuse unchanged reads. If stale, incomplete or uncertain, refresh relevant symbols, diffs or targeted ranges on demand.
+- For long logs keep results, failing cases and diagnostic excerpts. Hand off decisions, changed paths, evidence, open risks and next steps, not transcripts. After compaction recheck uncertain state before acting; never replay side effects.
 - Even over budget, never omit AC status or evidence, exact errors needed for diagnosis, limits (including safety and scope), failures, verification gaps or reads needed for correctness. Never truncate blindly; state omissions and full output location.
 - Only for cross-repo or unfamiliar project facts: read workspace-root `.agent/knowledge/INDEX.md` first, then only the relevant linked file. If absent, unreachable, stale or contradicted by code, use code without asking or retrying. Mention staleness only if relevant.
+- For current checkout or check hints, compare the map with live `harness_repos` results. Include `inventory` for relevant repos only if its description says “Optional inventory”. Missing from partial discovery is not proof of deletion. Verify scripts before running.
 - Prefer `harness_repos`, `harness_status`, `harness_diff` and `harness_changes` before repeated repo discovery or Git shell. If one is missing or a repo is skipped, use this role's existing Git commands.
 - For symbol definitions, references, usages and file diagnostics, use `codenav` LSP first (absolute file path, 1-based line/column). Cached diagnostics don't replace required checks.
 - For structural code searches, use `astgrep` find_code first (absolute project_folder, explicit language, max_results: 20). Scope each search to one repo.

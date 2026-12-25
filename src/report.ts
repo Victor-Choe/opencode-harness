@@ -1,6 +1,7 @@
 import { validLabel, type Sample } from "./metrics.js"
 import type { UsageGroup } from "./usage.js"
-import type { Task } from "./outcomes.js"
+import { causes, type Task } from "./outcomes.js"
+import type { Tracking } from "./tracking.js"
 
 function duration(value: unknown) {
   return value === null || (typeof value === "number" && Number.isSafeInteger(value) && value >= 0)
@@ -143,6 +144,21 @@ function rate(n: number, d: number) {
   return `${d ? `${(100 * n / d).toFixed(1)}%` : "—"} (${n}/${d})`
 }
 
+function failureReasons(tasks: { final: string | null; reason: string | null }[]) {
+  const lines = []
+  for (const status of ["failed", "blocked"]) {
+    const group = tasks.filter(t => t.final === status)
+    if (!group.length) continue
+    const counts = new Map<string, number>()
+    for (const { reason } of group) {
+      const label = typeof reason === "string" && Object.hasOwn(causes, reason) ? causes[reason as keyof typeof causes] : "미상"
+      counts.set(label, (counts.get(label) ?? 0) + 1)
+    }
+    lines.push(`${status === "failed" ? "실패" : "차단"} 사유(보고): ${Array.from(counts, ([name, n]) => `${name} ${n}`).join(" · ")}`)
+  }
+  return lines
+}
+
 function qualityReport(tasks: Task[], promoted: Set<string>) {
   const first = tasks.filter(task => !task.previous)
   if (!first.length) return []
@@ -173,13 +189,19 @@ function qualityReport(tasks: Task[], promoted: Set<string>) {
     return [title, ...Array.from(grouped, ([name, items]) => format(name, metrics(items)))].join("\n")
   }
   const m = metrics(first)
+  const missing = first.filter(t => typeof t.profile !== "string" || !/^p1-[a-f0-9]{12}$/.test(t.profile))
+  const reason = (id: string) => missing.filter(t => t.profile === id).length
+  const other = missing.length - reason("mismatch") - reason("unavailable") - reason("timeout") - reason("incomplete")
   return [
     [
       `작업 품질 · 최초 담당 기준 ${first.length}건`,
       `라벨 수집률 ${m.coverage} · 미판정 ${m.unknown} · 차단 ${m.blocked}`,
       `성공률 ${m.success} · 재작업률 ${m.rework}`,
+      ...failureReasons(first),
       `리뷰 반려율 ${m.rejection} · 판정 보류 ${sum(first.map(t => t.inconclusive))}`,
       `QA 통과 ${sum(first.map(t => t.verified))} · 실패 ${sum(first.map(t => t.failed))} · 미검증 ${sum(first.map(t => t.unverified))}`,
+      `프로필 식별 ${rate(first.length - missing.length, first.length)}`,
+      ...(missing.length ? [`미상: 모델 불일치 ${reason("mismatch")} · 조회 불가 ${reason("unavailable")} · 시간 초과 ${reason("timeout")} · 설정 불완전 ${reason("incomplete")} · 원인 미기록 ${other}`] : []),
     ].join("\n"),
     groups("품질 · 에이전트별", t => t.label.split(" ")[0]!),
     groups("품질 · 모델별", t => `${t.label.split(" ")[1]}${t.variant ? `#${t.variant}` : ""}`),
@@ -189,7 +211,54 @@ function qualityReport(tasks: Task[], promoted: Set<string>) {
   ]
 }
 
-export function report(rows: Sample[], usage: UsageGroup[] = [], tasks: Task[] = []) {
+function trackingReport({ solo, workers, compactions }: Tracking) {
+  const sections: string[] = []
+  if (compactions) {
+    const { count, paired, prior, subsequent } = compactions
+    sections.push([
+      `압축 ${count}건 · 비교 가능 ${paired}건`,
+      `평균 입력(캐시 포함) · 전 ${prior === null ? "—" : Math.round(prior)} → 후 ${subsequent === null ? "—" : Math.round(subsequent)}`,
+      "같은 세션·역할·모델의 인접 단계 기준입니다. 절감량이나 실제 컨텍스트 크기가 아닙니다.",
+    ].join("\n"))
+  }
+  if (solo.length) {
+    const settled = solo.filter(t => t.final)
+    const success = settled.filter(t => t.final === "success").length
+    const failed = settled.filter(t => t.final === "failed").length
+    const rejected = sum(settled.map(t => t.rejected ?? 0))
+    const passed = sum(settled.map(t => t.passed ?? 0))
+    const measured = settled.filter(t => t.steps && !t.missing)
+    const compare = (withScout: boolean) => {
+      const group = measured.filter(t => Boolean(t.scouts) === withScout)
+      const avg = (values: number[]) => group.length ? Math.round(sum(values) / group.length) : "—"
+      return `Scout ${withScout ? "관측" : "미관측"} ${group.length}건 · 평균 Solo ${avg(group.map(t => t.solo))} + Scout ${avg(group.map(t => t.scout))} · ${average(group.map(t => t.ms!))}`
+    }
+    sections.push([
+      `Solo 직접 작업 · 자체 보고 ${solo.length}건`,
+      `성공률 ${rate(success, success + failed)} · 실패 ${failed} · 차단 ${settled.length - success - failed} · 미판정 ${solo.length - settled.length}`,
+      ...failureReasons(settled),
+      `리뷰 반려율 ${rate(rejected, rejected + passed)} · 통과 ${passed} · 보류 ${sum(settled.map(t => t.inconclusive ?? 0))} · 리뷰 정보 미상 ${settled.filter(t => t.passed === null).length}건`,
+      `직접 단계·직속 Scout 토큰 (캐시 읽기 제외) · 비교 제외 ${solo.length - measured.length}건`,
+      compare(true), compare(false),
+      "관측 구간 평균이며 절감량이 아닙니다. 난도·수집 누락·대기 시간에 따라 달라집니다.",
+    ].join("\n"))
+    sections.push(["Solo 작업별 · 시작~최종 판정 / 캐시 읽기 제외", ...solo.map(t =>
+      `${t.run} · ${t.final ?? "미판정"} · ${t.ms === null ? "—" : `${t.ms}ms`} · Solo ${t.steps ? t.solo : "—"} + Scout ${t.scout}${t.missing ? "*" : ""}`)].join("\n"))
+  }
+  if (workers.length) {
+    const corrected = workers.filter(t => t.reworks)
+    const measured = corrected.flatMap(t => t.tokens ?? [])
+    sections.push([
+      "작업자 시간·재작업 · 관측된 단계 기준",
+      `첫 수정 요청 이후 토큰 ${measured.length ? sum(measured) : "—"} (캐시 포함) · 집계 ${measured.length}/${corrected.length}건`,
+      "이후 단계 미관측·누락 시 —, 부분 시간은 *. 이후 단계 전체이며 순수 수정 비용이 아닙니다.",
+      ...workers.map(t => `${t.task.slice(0, 10)} · 경과 ${t.span}ms · 단계 합 ${t.ms}ms${t.timed < t.steps ? "*" : ""} · 수정 ${t.reworks}회 · 이후 ${t.tokens ?? "—"}`),
+    ].join("\n"))
+  }
+  return sections
+}
+
+export function report(rows: Sample[], usage: UsageGroup[] = [], tasks: Task[] = [], tracking?: Tracking) {
   const executions = rows.filter(row => row.kind === "execution")
   const recent = [
     `최근 기록 ${rows.length}건 · 작업 성공 여부와 무관`,
@@ -201,5 +270,5 @@ export function report(rows: Sample[], usage: UsageGroup[] = [], tasks: Task[] =
   ].join("\n")
   const promoted = new Set(usage.filter(row => row.promotion).map(row => row.session))
   for (const task of tasks) if (task.previous) promoted.add(task.previous)
-  return [...qualityReport(tasks, promoted), ...usageReport(usage, promoted), recent].join("\n\n")
+  return [...qualityReport(tasks, promoted), ...(tracking ? trackingReport(tracking) : []), ...usageReport(usage, promoted), recent].join("\n\n")
 }

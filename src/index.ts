@@ -4,12 +4,13 @@ import { checkpointTool } from "./checkpoint.js"
 import { history } from "./database.js"
 import { gitTools } from "./git-tools.js"
 import { checkNavigation, failureGuard } from "./guard.js"
-import { collector, hash, measure, types } from "./metrics.js"
+import { collector, contextWindow, hash, measure, types } from "./metrics.js"
 import { report } from "./report.js"
 import { Stats } from "./rpc.js"
 import { outcomeInput, parseOutcome } from "./outcomes.js"
 import { currentProfile } from "./profile.js"
 import { checkDelegation } from "./sessions.js"
+import { parseSolo, soloInput } from "./tracking.js"
 import { worktreeTool } from "./worktree.js"
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url))
@@ -21,6 +22,7 @@ export default Plugin.define({
     const records = history(hash(project.id, project.canonical, directory, workspaceID))
     const controller = new AbortController()
     const collect = collector()
+    const context = contextWindow()
     let degraded = false
     let stopped = false
 
@@ -41,7 +43,7 @@ export default Plugin.define({
 
     await ctx.tool.transform(editor => editor.add({
       name: "harness_outcome",
-      description: "Label the original worker sessionID. Lead or Solo: success/failed/blocked. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. Omitted rounds are assigned. Never retry a skipped label.",
+      description: "Label the original worker sessionID. Lead or Solo: success/failed/blocked. Optional reason for failed/blocked only. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. Omitted rounds are assigned. Never retry a skipped label.",
       options: { codemode: false, permission: "harness_outcome" },
       input: outcomeInput,
       async execute(input, context) {
@@ -65,6 +67,28 @@ export default Plugin.define({
       },
     }))
 
+    await ctx.tool.transform(editor => editor.add({
+      name: "harness_solo",
+      description: "Solo direct implementation only. Start once, then finalize the returned run once with status and ordered direct review verdicts. Optional reason for failed/blocked only. Never retry a skipped record.",
+      options: { codemode: false, permission: "harness_solo" },
+      input: soloInput,
+      async execute(input, { agent, sessionID, messageID, id }) {
+        const mark = parseSolo(input, agent, sessionID, messageID)
+        if (!mark || controller.signal.aborted) return { content: "Skipped: invalid or unavailable." }
+        await ctx.permission.assert({
+          sessionID, agent, action: "harness_solo", resources: ["*"], save: [],
+          source: { type: "tool", id, messageID },
+        })
+        try {
+          if (controller.signal.aborted || !records.solo(mark)) return { content: "Skipped: missing or stale run." }
+          return { content: mark.action === "start" ? `Run: ${mark.run}` : "Recorded." }
+        } catch {
+          degraded = true
+          return { content: "Skipped: unavailable." }
+        }
+      },
+    }))
+
     await ctx.rpc.register(Stats, {
       async summary(input) {
         if (controller.signal.aborted) return "수집이 중단되었습니다."
@@ -74,7 +98,7 @@ export default Plugin.define({
         const warning = stopped ? "수집이 중단되었습니다.\n"
           : degraded ? "수집 중 일부 기록이 누락되었을 수 있습니다.\n" : ""
         try {
-          return warning + report(records.read(), records.usage(), records.tasks())
+          return warning + report(records.read(), records.usage(), records.tasks(), records.tracking())
         } catch {
           return warning + "저장된 통계를 읽지 못했습니다."
         }
@@ -89,6 +113,7 @@ export default Plugin.define({
         try {
           const sample = collect(event)
           const observation = measure(event, sample)
+          context(event, sample, observation)
           if (!sample && !observation) continue
           const saveProfile = records.append(event.created, event.id, sample, observation)
           if (saveProfile && event.type === "session.step.started") {

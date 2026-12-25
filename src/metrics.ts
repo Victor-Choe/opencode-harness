@@ -6,6 +6,7 @@ export const types = [
   "session.execution.succeeded", "session.execution.failed", "session.execution.interrupted",
   "session.step.started", "session.step.first-token", "session.step.ended", "session.step.failed",
   "session.retry.scheduled",
+  "session.compaction.started", "session.compaction.ended", "session.compaction.failed",
   "session.tool.input.started", "session.tool.called", "session.tool.success", "session.tool.failed",
 ] as const
 
@@ -27,7 +28,7 @@ export function hash(...parts: (string | undefined)[]) {
 const known = new Set([
   "build", "plan", "explore", "general", "compaction", "lead", "solo", "orchestrator", "scout",
   "qa", "reviewer", "worker-lite", "worker", "worker-hard",
-  "read", "write", "edit", "patch", "apply_patch", "shell", "bash", "glob", "grep",
+  "read", "write", "edit", "patch", "apply_patch", "shell", "bash", "glob", "grep", "harness_solo",
   "subagent", "question", "webfetch", "websearch", "harness_outcome", "harness_checkpoint", "harness_worktree",
   "harness_repos", "harness_status", "harness_diff", "harness_changes",
   "openai", "anthropic", "google", "opencode", "github-copilot", "claude-agent", "opencode-go",
@@ -77,6 +78,9 @@ export function collector() {
     const empty = { label: "", ms: null, first: null } as const
     switch (event.type) {
       case "session.created":
+      case "session.compaction.started":
+      case "session.compaction.ended":
+      case "session.compaction.failed":
       case "session.agent.selected": return
       case "session.execution.succeeded": return { kind: "execution", status: "ended", ...empty }
       case "session.execution.failed": return { kind: "execution", status: "failed", ...empty }
@@ -131,11 +135,13 @@ export function promotion(previous: string | undefined, agent: string) {
 
 export type Observation =
   | { kind: "session"; session: string; parent?: string }
+  | { kind: "compaction"; session: string }
   | { kind: "owner"; session: string; label: string; variant: string }
   | { kind: "non-worker"; session: string }
   | { kind: "promotion"; session: string; to: NonNullable<ReturnType<typeof promotion>> }
   | { kind: "usage"; session: string; label: string; variant: string; cost: number | null;
-      tokens: [number, number, number, number, number] | null }
+      tokens: [number, number, number, number, number] | null
+      pair?: { event: string; before: number; after: number } }
 
 export function isWorker(agent: string) {
   return ["worker-lite", "worker", "worker-hard"].includes(agent)
@@ -145,6 +151,7 @@ export function isWorker(agent: string) {
 // handoff from sibling order, titles, prompts or the subagent tool payload.
 export function measure(event: Event, sample?: Sample): Observation | undefined {
   switch (event.type) {
+    case "session.compaction.ended": return { kind: "compaction", session: hash(event.data.sessionID) }
     case "session.step.started": {
       const { sessionID, agent } = event.data
       if (!agent || agent === "?") return
@@ -172,6 +179,46 @@ export function measure(event: Event, sample?: Sample): Observation | undefined 
         cost: typeof cost === "number" && Number.isFinite(cost) && cost >= 0 ? cost : null,
         tokens: counts?.every(n => Number.isSafeInteger(n) && n >= 0) ? counts : null,
       }
+    }
+  }
+}
+
+// Compaction has no shared operation ID. Never bridge a reload, an intervening
+// failed/unknown step or two consecutive compactions. Ignore the summarizer.
+export function contextWindow() {
+  type Point = { at: number; label: string; variant: string; input: number }
+  type State = Point & { phase: "last" | "started" | "ended" | "next"; id?: string; message?: string }
+  const sessions = new Map<string, State>()
+  function remember(key: string, state: State) {
+    sessions.delete(key)
+    sessions.set(key, state)
+    if (sessions.size > 256) sessions.delete(sessions.keys().next().value!)
+  }
+  return (event: Event, sample?: Sample, row?: Observation) => {
+    const { created, type } = event
+    if (type !== "session.step.started" && type !== "session.step.ended" && type !== "session.step.failed"
+      && type !== "session.compaction.started" && type !== "session.compaction.ended" && type !== "session.compaction.failed") return
+    const key = hash(event.data.sessionID)
+    const prev = sessions.get(key)
+    if (type === "session.step.started" && event.data.agent === "compaction"
+      || row?.kind === "usage" && row.label.startsWith("compaction ")) return
+    sessions.delete(key)
+    if (type === "session.compaction.started") {
+      if (prev?.phase === "last" && prev.at <= created) remember(key, { ...prev, phase: "started", at: created })
+    } else if (type === "session.compaction.ended") {
+      if (prev?.phase === "started" && prev.at <= created)
+        remember(key, { ...prev, phase: "ended", at: created, id: hash(event.id) })
+    } else if (type === "session.step.started") {
+      if (prev?.phase === "ended" && prev.at <= event.data.started)
+        remember(key, { ...prev, phase: "next", message: hash(event.data.assistantMessageID) })
+    } else if (type === "session.step.ended" && sample?.status === "ended" && sample.ms !== null
+      && row?.kind === "usage" && row.tokens && row.label !== "?") {
+      const input = row.tokens[0] + row.tokens[3] + row.tokens[4]
+      if (!Number.isSafeInteger(input)) return
+      if (prev?.phase === "next" && prev.id && prev.message === hash(event.data.assistantMessageID)
+        && prev.label === row.label && prev.variant === row.variant && created - sample.ms >= prev.at)
+        row.pair = { event: prev.id, before: prev.input, after: input }
+      remember(key, { phase: "last", at: created, label: row.label, variant: row.variant, input })
     }
   }
 }

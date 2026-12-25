@@ -91,6 +91,39 @@ function setup(t, initial = true) {
   return { root, temp, file, put, main, run, git, init, instance, requests, call, diff, capture, compare }
 }
 
+test("inventory refreshes selected live hints, never publishes manifest values or follows links", async t => {
+  const { call, put, file, instance, root, temp } = setup(t)
+  put("package.json", JSON.stringify({ scripts: { test: "private-command", "private-name": "ignored", build: 42 } }))
+  put("src/index.ts", "private-source")
+  put("AGENTS.md", "private-guidance")
+  put("CLAUDE.md", "private-guidance")
+  const query = { inventory: [repo, "missing"] }
+  assert.equal((await call("repos")).inventory, undefined)
+  const first = await call("repos", query)
+  assert.deepEqual(first.inventory, [
+    { repo, files: ["package.json", "AGENTS.md", "CLAUDE.md", "src/index.ts"], scripts: ["test"], skipped: [] },
+    { repo: "missing", unknown: "not discovered" },
+  ])
+  assert.doesNotMatch(JSON.stringify(first), /private/)
+  put("package.json", '{"scripts":{"check":"private"}}')
+  for (const path of ["src/index.ts", "AGENTS.md", "CLAUDE.md"]) unlinkSync(file(path))
+  assert.deepEqual((await call("repos", query)).inventory[0], { repo, files: ["package.json"], scripts: ["check"], skipped: [] })
+  const denied = instance(r => r.action === "read" && r.resources[0] === `${repo}/package.json`)
+  assert.deepEqual((await denied("repos", query)).inventory[0], { repo, files: [], skipped: ["package.json"] })
+  const outside = instance(undefined, join(root, "other"))
+  assert.deepEqual((await outside("repos", query)).inventory[0].files, [])
+  for (const content of ["private-invalid", "x".repeat(131073)]) {
+    put("package.json", content)
+    assert.deepEqual((await call("repos", query)).inventory[0], { repo, files: [], skipped: ["package.json"] })
+  }
+  unlinkSync(file("package.json"))
+  write(join(temp, "external"), '{"scripts":{"build":"hidden"}}')
+  symlinkSync(join(temp, "external"), file("package.json"))
+  symlinkSync(temp, file("app"))
+  assert.deepEqual((await call("repos", query)).inventory[0], { repo, files: [], skipped: ["package.json", "app/_layout.tsx"] })
+  await assert.rejects(call("repos", { inventory: ["../escape"] }))
+})
+
 test("bounded nested discovery, root checkout and registered linked worktrees only", async t => {
   const { root, temp, main, git, init, call, diff } = setup(t)
   const linked = ".agent/worktrees/apps/main--topic"

@@ -7,6 +7,7 @@ import { hash, isWorker, type Observation, type Sample } from "./metrics.js"
 import { isSample } from "./report.js"
 import { usageHistory, usageSchema } from "./usage.js"
 import { outcomeHistory, outcomeSchema, type Outcome } from "./outcomes.js"
+import { trackingHistory, trackingSchema, type SoloMark } from "./tracking.js"
 
 const load = createRequire(import.meta.url)
 // The SDK may add a reload query to the module URL. Neither the host's
@@ -76,6 +77,7 @@ export const schema = `
   END;
   ${usageSchema}
   ${outcomeSchema}
+  ${trackingSchema}
 `
 
 function connect() {
@@ -112,7 +114,7 @@ function connect() {
       // Replayed owner events must not make an old tree look active today.
       usage.append(scope, at ?? Date.now(), hash("handoff", session), { kind: "promotion", session, to })
     })
-    return { db, put, select, usage, outcomes }
+    return { db, put, select, usage, outcomes, tracking: trackingHistory(db) }
   } catch (error) {
     db.close()
     throw error
@@ -137,11 +139,14 @@ export function history(scope: string) {
   return {
     append(created: number, id: string, row?: Sample, observation?: Observation) {
       const event = hash(id)
-      return use(({ db, put, usage, outcomes }) => {
+      return use(({ db, put, usage, outcomes, tracking }) => {
         if (observation) db.exec("BEGIN IMMEDIATE")
         if (row) put.run(scope, event, created, row.kind, row.status, row.label, row.ms, row.first)
         if (observation) {
           if (observation.kind !== "non-worker") usage.append(scope, created, event, observation)
+          if (observation.kind === "usage") tracking.time(scope, event, created, row?.ms ?? null)
+          if (observation.kind === "compaction") tracking.compact(scope, event, observation.session)
+          if (observation.kind === "usage" && observation.pair) tracking.pair(scope, observation.session, observation.pair)
           // A paired end may be the first evidence if the start preceded session.created.
           if (observation.kind === "non-worker" || (observation.kind === "usage" && observation.label !== "?"
             && !isWorker(observation.label.split(" ")[0]!))) outcomes.nonWorker(scope, observation.session)
@@ -163,6 +168,13 @@ export function history(scope: string) {
       })
     },
     tasks: () => use(({ outcomes }) => outcomes.read(scope)),
+    solo: (mark: SoloMark) => use(({ db, tracking }) => {
+      db.exec("BEGIN IMMEDIATE")
+      const saved = tracking.record(scope, mark)
+      db.exec("COMMIT")
+      return saved
+    }),
+    tracking: () => use(({ tracking }) => tracking.read(scope)),
     usage: () => use(({ usage }) => usage.read(scope)),
     read() {
       return use(({ select }) => {

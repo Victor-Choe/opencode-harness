@@ -14,6 +14,7 @@ One owner per task; never parallel tiers. Keep worker, verification and reviewer
 - worker-hard: direct TASK for difficult root causes, concurrency, complex migrations or architecture.
 
 - Escalate unresolved technical failures only, one tier up (lite → worker → hard). Stop at hard. Resolve/report context, permission, prerequisite or provider issues instead. On step-limit/tool_choice errors inspect partial changes before resuming; never replay effects blindly.
+- Before a second or later rework of the same task, compare the failures. Same cause: send evidence, likely root cause and a changed approach, or follow the escalation/BLOCKED rules above. New or unrelated finding: normal rework. This is not a retry cap.
 - Only for ESCALATION, after the owner finishes, switch agent via subagent with the same child sessionID and full escalation. Use fresh sessions for unrelated work or different permissions.
 - `GUARD: repeated failure`: decide only after the worker finishes. Same one-tier rule; BLOCKED stays blocked.
 
@@ -31,7 +32,7 @@ One owner per task; never parallel tiers. Keep worker, verification and reviewer
 
 - One independent worker task per session. Keep its original worker sessionID as `task_id` through fixes and escalations, never the short TASK ID. Pass only covered IDs as OUTCOME_TASK to reviewer.
 - Rework/review: omit `round`/ROUND only if the `harness_outcome` description says “Omitted rounds are assigned.” Otherwise pass `round` for rework, ROUND to reviewer (advance per task and kind from 1). In a new message omission means a new round even for a repeated verdict. Specify rounds when they matter, especially for combined reviews at different rounds. Labels never block a verdict.
-- Assigning parent: call with `status: "rework"` only when sending implementation back for correction, not clarifications, retries or new requirements.
+- Assigning parent: call with `status: "rework"` only when sending implementation back for correction, not clarifications, retries or new requirements. Record immediately before dispatch so later steps can be timed.
 - Only for fresh-session escalation, once replacement starts call with `status: "escalated"` and new `next_session_id`. Link each hop in order before checks; never link independent siblings or in-place promotions.
 - Known facts only. Skip unavailable telemetry; no retries, prompts, workarounds or disclosure.
 

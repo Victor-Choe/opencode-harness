@@ -97,7 +97,7 @@ async function tracked(state: State, file: File, args: string[], patch: boolean)
   return body
 }
 
-async function allowed(cwd: string, entry: Entry, assert: Assert, ctx: Context, directory: string, project: string) {
+export async function allowed(cwd: string, entry: Pick<Entry, "path" | "from">, assert: Assert, ctx: Context, directory: string, project: string) {
   for (const path of [entry.path, entry.from]) {
     if (!path) continue
     const absolute = join(cwd, path)

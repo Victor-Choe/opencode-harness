@@ -132,7 +132,7 @@ test("registered tools use the clone parent, respect denials and keep public met
     return [event("tool.input.started", i * 3, { ...call, name }), event("tool.called", i * 3 + 1, call),
       event("tool.success", i * 3 + 2, call)]
   }), { permission, check: async (_, tools) => {
-    assert.deepEqual([...tools.keys()].sort(), [...names, "harness_outcome"].sort())
+    assert.deepEqual([...tools.keys()].sort(), [...names, "harness_outcome", "harness_solo"].sort())
     for (const name of names) assert.deepEqual(tools.get(name).options, { codemode: false, permission: name })
     const checkpoint = tools.get("harness_checkpoint")
     const save = { action: "save", plan, rev: 0, task: "task", next: "next" }
@@ -347,6 +347,201 @@ test("one tree includes nested sessions, independent siblings, billed failures a
   assert.ok(text.includes(`${shortID("root")} · $0.85 · 토큰 140`))
   assert.equal((await fixture(events)).text, text)
   assert.doesNotMatch((await fixture([], { scope: { ...location, workspaceID: "different" } })).text, /토큰 140/)
+})
+
+test("compaction pairs adjacent same-session input including cache once without charging extra steps", async () => {
+  const id = "ses_private"
+  const before = step(id, "solo", 10, 0.25)
+  const after = step(id, "solo", 20, 0.5)
+  after[1].data.tokens.input = 2
+  const started = event("compaction.started", 12, { sessionID: id })
+  const ended = event("compaction.ended", 18, { sessionID: id })
+  for (const field of ["text", "native", "tokens", "cost"])
+    Object.defineProperty(ended.data, field, { get() { throw new Error("private-summary") } })
+  const events = [session(id), ...before, started, ...step(id, "compaction", 13, 0),
+    ...step("other", "worker", 15, 0), ended, ...after]
+  const partial = await fixture([ended])
+  assert.match(partial.text, /압축 1건 · 비교 가능 0건\n평균 입력\(캐시 포함\) · 전 — → 후 —/)
+  const [{ text }] = await Promise.all([fixture(events), fixture(events)])
+  assert.match(text, /압축 1건 · 비교 가능 1건\n평균 입력\(캐시 포함\) · 전 15 → 후 7/)
+  assert.match(text, /합계 \$0\.75 · 토큰 72 /)
+  assert.equal(rows("SELECT * FROM usage_events").length, 4)
+  assert.equal(rows("SELECT * FROM compactions").length, 1)
+  assert.doesNotMatch(readFileSync(file, "latin1") + text, /private|누락되었을/)
+  assert.equal((await fixture([ended])).text, text)
+  assert.doesNotMatch((await fixture([], { scope: { ...location, workspaceID: "elsewhere" } })).text, /압축/)
+  await fixture(Array.from({ length: 128 }, (_, i) => session(`new-${i}`, undefined, 500 + i)))
+  assert.deepEqual(rows("SELECT * FROM compactions"), [])
+})
+
+test("failed, unpaired, consecutive and interrupted compaction windows never borrow more distant steps", async () => {
+  const start = () => event("compaction.started", 12)
+  const end = () => event("compaction.ended", 14)
+  const work = (at, variant) => step("private-session", "solo", at, 0, variant)
+  const missing = work(16)
+  delete missing[1].data.tokens
+  const changed = work(16)
+  changed[0].data.model.id = "other"
+  const events = [
+    ...work(10), start(), event("compaction.failed", 14), ...work(16),
+    ...work(10), start(), end(), ...changed, ...work(20),
+    ...work(10), start(), end(), ...work(16, "high"),
+    ...work(10), start(), end(), ...missing, ...work(20),
+    ...work(10), start(), end(), start(), end(), ...work(16),
+    ...work(10), start(), end(), ...work(13), ...work(20),
+    ...work(10), start(), end(), ...step("private-session", "solo", 16, 0, "medium", "failed"), ...work(20),
+    ...work(10), start(), end(),
+  ]
+  await fixture(events)
+  const { text } = await fixture(work(20))
+  assert.match(text, /압축 8건 · 비교 가능 0건/)
+})
+
+test("only confirmed worker and Solo final reasons are frozen, scoped and reported separately", async () => {
+  const root = "ses_parent", a = "ses_first", b = "ses_second"
+  const { text } = await fixture([session(root), session(a, root), session(b, root),
+    ...step(a, "worker", 1, 0), ...step(b, "worker", 3, 0)], {
+    permission: { async assert() {} },
+    record: async mark => {
+      for (const status of ["success", "rework"])
+        assert.equal(await mark("lead", root, a, status, { reason: "implementation" }), false)
+      assert.equal(await mark("lead", root, a, "failed", { reason: "private-error" }), false)
+      assert.ok(await mark("lead", root, a, "failed", { reason: "implementation" }))
+      assert.ok(await mark("solo", root, a, "failed", { reason: "environment" }))
+      assert.ok(await mark("lead", root, b, "blocked"))
+      assert.ok(await mark("lead", root, b, "blocked", { reason: "permission" }))
+    },
+    check: async (_, tools) => {
+      const tool = tools.get("harness_solo")
+      for (const item of [tool, tools.get("harness_outcome")]) assert.match(item.description, /Optional reason/)
+      assert.match(tools.get("harness_repos").description, /Optional inventory/)
+      const ctx = { sessionID: root, agent: "solo", messageID: "msg", id: "call" }
+      const run = (await tool.execute({ action: "start" }, ctx)).content.slice(5)
+      for (const input of [{ action: "success", run, reason: "verification" }, { action: "failed", run, reason: "private" }])
+        assert.match((await tool.execute(input, ctx)).content, /Skipped/)
+      assert.equal((await tool.execute({ action: "blocked", run, reason: "provider" }, ctx)).content, "Recorded.")
+      assert.match((await tool.execute({ action: "blocked", run, reason: "permission" }, ctx)).content, /Skipped/)
+    },
+  })
+  assert.match(text, /실패 사유\(보고\): 구현 1\n차단 사유\(보고\): 미상 1/)
+  const current = (await fixture([])).text
+  assert.match(current, /Solo 직접 작업[^\n]*\n[^\n]*\n차단 사유\(보고\): 모델·서비스 1/)
+  assert.equal(rows("SELECT * FROM failure_causes").length, 2)
+  assert.doesNotMatch(readFileSync(file, "latin1") + current, /private|환경·의존성|권한 1/)
+  await fixture(Array.from({ length: 128 }, (_, i) => session(`new-${i}`, undefined, 500 + i)))
+  assert.deepEqual(rows("SELECT * FROM failure_causes"), [])
+})
+
+test("direct Solo runs are separate, session-bound, measured with direct scouts and pruned with the tree", async t => {
+  const root = "ses_private_solo", scout = "ses_private_scout", other = "ses_private_other"
+  let now = 100
+  t.mock.method(Date, "now", () => now)
+  const ctx = { agent: "solo", sessionID: root, messageID: "private-message", id: "private-call" }
+  const permission = { async assert(request) {
+    assert.equal(request.action, "harness_solo")
+    assert.equal(request.agent, "solo")
+  } }
+  let run
+  await fixture([session(root), session(scout, root), session(other)], { permission, check: async (_, tools) => {
+    const tool = tools.get("harness_solo")
+    assert.deepEqual(tool.options, { codemode: false, permission: "harness_solo" })
+    for (const agent of ["lead", "worker", "reviewer", "orchestrator"])
+      assert.match((await tool.execute({ action: "start" }, { ...ctx, agent })).content, /Skipped/)
+    for (const input of [{ action: "start", reviews: [] }, { action: "start", note: "private" }, { action: "pass" }])
+      assert.match((await tool.execute(input, ctx)).content, /Skipped/)
+    assert.match((await tool.execute({ action: "start" }, { ...ctx, sessionID: scout })).content, /Skipped/)
+    const result = await tool.execute({ action: "start" }, ctx)
+    assert.match(result.content, /^Run: [a-f0-9]{16}$/)
+    run = result.content.slice(5)
+    assert.match((await tool.execute({ action: "start" }, ctx)).content, /Skipped/)
+  } })
+  now = 200
+  const events = [
+    ...step(root, "solo", 90, 0), ...step(root, "solo", 110, 0), ...step(scout, "scout", 120, 0),
+    session("nested", scout), ...step("nested", "scout", 125, 0),
+    ...step(other, "solo", 130, 0), ...step(root, "lead", 135, 0), ...step(root, "solo", 140, 0),
+    ...step(root, "solo", 200, 0),
+  ]
+  await fixture(events, { permission, check: async (_, tools) => {
+    const tool = tools.get("harness_solo")
+    const final = { action: "success", run, reviews: ["inconclusive", "changes_required", "pass"] }
+    assert.match((await tool.execute(final, { ...ctx, sessionID: other })).content, /Skipped/)
+    for (const reviews of [["private"], "pass", Array(101).fill("pass")])
+      assert.match((await tool.execute({ ...final, reviews }, ctx)).content, /Skipped/)
+    assert.equal((await tool.execute(final, ctx)).content, "Recorded.")
+    assert.match((await tool.execute({ action: "failed", run }, ctx)).content, /Skipped/)
+    now = 210
+    const second = await tool.execute({ action: "start" }, { ...ctx, messageID: "second" })
+    now = 240
+    assert.equal((await tool.execute({ action: "failed", run: second.content.slice(5), reviews: [] }, ctx)).content, "Recorded.")
+  } })
+  const { text } = await fixture([...events, ...step(root, "solo", 220, 0)])
+  assert.match(text, /Solo 직접 작업 · 자체 보고 2건\n성공률 50\.0% \(1\/2\)/)
+  assert.match(text, /리뷰 반려율 50\.0% \(1\/2\) · 통과 1 · 보류 1/)
+  assert.match(text, /Scout 관측 1건 · 평균 Solo 32 \+ Scout 16 · 100ms/)
+  assert.match(text, /Scout 미관측 1건 · 평균 Solo 16 \+ Scout 0 · 30ms/)
+  assert.doesNotMatch(text, /작업 품질|private/)
+  assert.equal(rows("SELECT * FROM task_owners").length, 0)
+  assert.doesNotMatch(readFileSync(file, "latin1"), /private/)
+  assert.doesNotMatch((await fixture([], { scope: { ...location, workspaceID: "elsewhere" } })).text, /Solo 직접/)
+  await fixture(Array.from({ length: 128 }, (_, i) => session(`new-${i}`, undefined, 500 + i)))
+  for (const table of ["solo_tasks", "step_times"]) assert.equal(rows(`SELECT * FROM ${table}`).length, 0)
+})
+
+test("unavailable, superseded and partially observed Solo runs never imply zero-cost success", async t => {
+  let now = 100
+  t.mock.method(Date, "now", () => now)
+  const ctx = { sessionID: "ses_solo", agent: "solo", messageID: "msg", id: "call" }
+  const start = { action: "start" }
+  await fixture([session(ctx.sessionID)], {
+    permission: { async assert() { throw new Error("Denied") } },
+    check: async (_, tools) => assert.rejects(tools.get("harness_solo").execute(start, ctx), /Denied/),
+  })
+  await fixture([], { permission: { async assert() {} }, check: async (_, tools) => {
+    const tool = tools.get("harness_solo")
+    const a = (await tool.execute(start, ctx)).content.slice(5)
+    now = 120
+    const b = (await tool.execute(start, { ...ctx, messageID: "next" })).content.slice(5)
+    now = 150
+    assert.match((await tool.execute({ action: "success", run: a }, ctx)).content, /Skipped/)
+    assert.equal((await tool.execute({ action: "blocked", run: b }, ctx)).content, "Recorded.")
+  } })
+  const { text } = await fixture([step(ctx.sessionID, "solo", 130, 0)[1]])
+  assert.match(text, /성공률 — \(0\/0\) · 실패 0 · 차단 1 · 미판정 1/)
+  assert.match(text, /리뷰 정보 미상 1건/)
+  assert.match(text, /비교 제외 2건/)
+})
+
+test("rework timing uses the original mark and paired step starts across handoffs, replay and upgrade", async t => {
+  const lead = "ses_lead", worker = "ses_worker", next = "ses_next"
+  let now = 100
+  t.mock.method(Date, "now", () => now)
+  const before = step(worker, "worker", 90, 0)
+  before[1].created = 105
+  const after = step(next, "worker-hard", 115, 0)
+  const events = [session(lead), session(worker, lead), session(next, lead), ...before]
+  const initial = await fixture(events, { record: async mark => {
+    assert.ok(await mark("lead", lead, worker, "rework"))
+    assert.ok(await mark("lead", lead, worker, "escalated", { next_session_id: next }))
+  } })
+  assert.match(initial.text, /첫 수정 요청 이후 토큰 — .*집계 0\/1건/)
+  assert.match(initial.text, /수정 1회 · 이후 —/)
+  now = 130
+  const partial = await fixture([after[1], ...step(worker, "worker", 110, 0)], { record: async mark => {
+    assert.ok(await mark("lead", lead, worker, "rework"))
+  } })
+  assert.equal(rows("SELECT created FROM rework_times")[0].created, 100)
+  const { text } = await fixture([...after, ...after])
+  assert.match(partial.text, /첫 수정 요청 이후 토큰 20 /)
+  assert.match(text, /첫 수정 요청 이후 토큰 40 \(캐시 포함\) · 집계 1\/1건/)
+  assert.match(text, /경과 26ms · 단계 합 17ms · 수정 1회 · 이후 40/)
+  const db = new DatabaseSync(file)
+  try { db.exec("DROP TABLE rework_times; DROP TABLE step_times; DROP TABLE solo_tasks") } finally { db.close() }
+  const upgraded = await fixture(step(next, "worker-hard", 140, 0))
+  assert.match(upgraded.text, /첫 수정 요청 이후 토큰 — .*집계 0\/1건/)
+  assert.match(upgraded.text, /단계 합 1ms\* · 수정 1회 · 이후 —/)
+  assert.match(upgraded.text, /합계 \$0 · 토큰 80 /)
+  assert.deepEqual(rows("PRAGMA foreign_key_check"), [])
 })
 
 test("labels require role and lineage, deduplicate rounds and attribute quality to the first model", async () => {
@@ -851,6 +1046,7 @@ test("a provider, model or variant reload before lookup leaves the original task
   })
   assert.equal(reads, 4)
   assert.match(profileSection(text), /unknown · 차단 0 · 미판정 3/)
+  assert.match(text, /모델 불일치 3/)
   assert.match(profileSection(text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 1/)
   assert.doesNotMatch(readFileSync(file, "latin1") + text, /private/)
 })
@@ -895,7 +1091,10 @@ test("pre-profile owners stay unknown after upgrade; known profiles are scoped a
   const { text } = await fixture(events, { record: async mark => assert.ok(await mark("lead", lead, task, "success")) })
   const old = new DatabaseSync(file)
   try { old.exec("DROP TABLE task_profiles") } finally { old.close() }
-  assert.equal((await fixture([], { agent })).text, text)
+  assert.match(text, /조회 불가 1/)
+  const upgraded = (await fixture([], { agent })).text
+  assert.match(upgraded, /원인 미기록 1/)
+  assert.equal(profileSection(upgraded), profileSection(text))
   const resumed = await fixture([...step(task, "worker", 3, 0.5), ...step(task, "worker", 0, 0)], { agent })
   assert.match(profileSection(resumed.text), /unknown · 차단 0 · 미판정 0\n  첫 시도 성공 100\.0% \(1\/1\) · 최종 성공 100\.0% \(1\/1\)$/)
   assert.match(resumed.text, /합계 \$0\.75/)
@@ -929,6 +1128,7 @@ test("failed profile reads never use stale data or leak diagnostics, and later e
   assert.equal(reads, 3)
   assert.match(profileSection(text), /unknown · 차단 0 · 미판정 1/)
   assert.match(profileSection(text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 2/)
+  assert.match(text, /조회 불가 1/)
   assert.match(text, /합계 \$1 · 토큰 80/)
   assert.doesNotMatch(readFileSync(file, "latin1") + text, /private|수집이 중단/)
   assert.equal((await fixture([], { agent })).text, text)

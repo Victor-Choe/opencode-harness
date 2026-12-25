@@ -3,11 +3,15 @@ import { lstatSync } from "node:fs"
 import { join, resolve } from "node:path"
 import { permit, refuse, type Assert, type Context } from "./git.js"
 import { checkParents, discover, emptyTree, filePath, inspect, maxRepos, readFile, reason, remaining, repoPath, Skip, status, type State } from "./inspect.js"
-import { diff } from "./patch.js"
+import { allowed, diff } from "./patch.js"
 
 const modes = ["combined", "staged", "unstaged"]
 const paths = { type: "array", items: { type: "string" }, minItems: 1, maxItems: maxRepos, uniqueItems: true }
 const bool = { type: "boolean" }
+const hints = ["package.json", "pnpm-workspace.yaml", "pyproject.toml", "go.mod", "Cargo.toml", "Makefile",
+  "README.md", "AGENTS.md", "CLAUDE.md", "src/index.ts", "src/main.ts", "index.js", "main.py", "main.go",
+  "pipeline.py", "app/_layout.tsx"]
+const checks = ["check", "test", "test:run", "lint", "typecheck", "type-check", "build"]
 const ttl = 30 * 60_000
 const note = "Compare covers only repos captured in the baseline. Changes may come from anyone; no actor attribution."
 
@@ -109,6 +113,30 @@ export function gitTools(workspace: string, assert: Assert, directory = workspac
   const key = randomBytes(32)
   const baselines = new Map<string, Baseline>()
 
+  // Live hints only: never run scripts, follow links or print manifest values.
+  async function inventory(cwd: string, ctx: Context) {
+    const files = [], skipped = []
+    let scripts: string[] | undefined
+    for (const path of hints) {
+      ctx.signal?.throwIfAborted()
+      if (await allowed(cwd, { path }, assert, ctx, directory, project)) { skipped.push(path); continue }
+      try {
+        checkParents(cwd, path)
+        const stat = lstatSync(join(cwd, path), { throwIfNoEntry: false })
+        if (!stat) continue
+        if (!stat.isFile() || stat.nlink !== 1) throw new Skip("unsafe file")
+      } catch { skipped.push(path); continue }
+      if (path === "package.json") {
+        try {
+          const manifest = JSON.parse(readFile(cwd, path, 128 * 1024).data.toString("utf8"))
+          scripts = checks.filter(name => typeof manifest.scripts?.[name] === "string")
+        } catch { skipped.push(path); continue }
+      }
+      files.push(path)
+    }
+    return { files, scripts, skipped }
+  }
+
   async function multi(selected: string[] | undefined, ctx: Context, renames: boolean, visit: (state: State, end: number) => object) {
     const end = Date.now() + 12_000
     const found = selected ? undefined : await discover(root, end)
@@ -140,10 +168,17 @@ export function gitTools(workspace: string, assert: Assert, directory = workspac
   }
 
   return [
-    tool("harness_repos", "Discover workspace checkouts and linked worktrees.", {}, [], async (_, ctx) => {
+    tool("harness_repos", "Discover workspace checkouts and linked worktrees. Optional inventory: live file hints and check script names for selected repos.",
+      { inventory: paths }, [], async ({ inventory: selected }, ctx) => {
+      list(selected, repoPath)
       await permit(assert, ctx, "harness_repos", root)
       const found = await discover(root, Date.now() + 3000)
-      return { ...found, repos: found.repos.map(r => r.repo) }
+      const details = []
+      for (const repo of selected ?? []) {
+        const checkout = found.repos.find(r => r.repo === repo)
+        details.push(checkout ? { repo, ...await inventory(checkout.cwd, ctx) } : { repo, unknown: "not discovered" })
+      }
+      return { ...found, repos: found.repos.map(r => r.repo), inventory: selected ? details : undefined }
     }),
     tool("harness_status", "Git counts for all or selected checkouts; paths optional.", { repos: paths, paths: bool }, [],
       async ({ repos, paths }, ctx) => {

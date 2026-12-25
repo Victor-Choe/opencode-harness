@@ -111,7 +111,7 @@ test("step and registry compare omitted and explicit default variants as equal, 
     data.find(item => item.id === "worker").model = ref(configured)
     for (const observed of variants) {
       const id = await currentProfile(ctx, stop.signal, { agent: "worker", model: ref(observed) })
-      assert.equal(id, (configured ?? "default") === (observed ?? "default") ? fingerprint(data) : undefined)
+      assert.equal(id, (configured ?? "default") === (observed ?? "default") ? fingerprint(data) : "mismatch")
     }
   }
 })
@@ -123,7 +123,7 @@ test("unknown if the host cannot supply a complete, resolved, local snapshot", a
   const step = { agent: "worker", model: data.find(item => item.id === "worker").model }
   const lookup = list => currentProfile({ location, agent: { list } }, stop.signal, step)
   assert.equal(await lookup(async () => ({ location, data })), fingerprint(data))
-  assert.equal(await lookup(async () => ({ location: { directory: "/other" }, data })), undefined)
+  assert.equal(await lookup(async () => ({ location: { directory: "/other" }, data })), "unavailable")
   for (const change of [
     a => a.pop(), a => a.push(a[0]), a => { delete a[0].model }, a => { a[2].system = "" },
     a => { a[1].system = "{file:/private/path}" }, a => { a[3].steps = NaN },
@@ -131,7 +131,7 @@ test("unknown if the host cannot supply a complete, resolved, local snapshot", a
   ]) {
     const list = agents()
     change(list)
-    assert.equal(await lookup(async () => ({ location, data: list })), undefined)
+    assert.equal(await lookup(async () => ({ location, data: list })), "incomplete")
   }
   const pending = lookup(() => new Promise(() => {}))
   stop.abort()

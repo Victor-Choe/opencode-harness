@@ -49,23 +49,28 @@ export function fingerprint(agents: AgentInfo[]) {
 
 export async function currentProfile(ctx: Plugin.Context, stop: AbortSignal,
   { agent, model }: Pick<SessionStepStarted["data"], "agent" | "model">) {
+  if (stop.aborted) return
+  const signal = AbortSignal.any([stop, AbortSignal.timeout(1000)])
   try {
     // The local registry includes resolved system text and merged permissions.
     // Read it anew for each new owner: config can reload without plugin setup.
-    if (stop.aborted || !ctx.agent) return
-    const signal = AbortSignal.any([stop, AbortSignal.timeout(1000)])
+    if (!ctx.agent) return "unavailable"
     const result = await Promise.race([
       ctx.agent.list(undefined, { signal }),
       new Promise<undefined>(resolve => { signal.onabort = () => resolve(undefined) }),
     ])
-    if (!result || signal.aborted || result.location.directory !== ctx.location.directory) return
+    if (stop.aborted) return
+    if (signal.aborted) return "timeout"
+    if (!result || result.location.directory !== ctx.location.directory) return "unavailable"
     // A queued step may predate a reload. Only the model is also on the
     // event, so reject a mismatch rather than attaching the new registry.
     const configured = result.data.find(item => item.id === agent)?.model
-    if (!configured || configured.providerID !== model.providerID || configured.id !== model.id
-      || variant(configured.variant) !== variant(model.variant)) return
-    return fingerprint(result.data)
+    if (!configured) return "incomplete"
+    if (configured.providerID !== model.providerID || configured.id !== model.id
+      || variant(configured.variant) !== variant(model.variant)) return "mismatch"
+    return fingerprint(result.data) ?? "incomplete"
   } catch {
     // No fallback to a previous configuration, and no raw SDK diagnostics.
+    if (!stop.aborted) return signal.aborted ? "timeout" : "unavailable"
   }
 }

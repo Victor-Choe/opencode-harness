@@ -84,6 +84,8 @@ export function usageHistory(db: DatabaseSync) {
       if (row.kind === "session") {
         if (row.parent) ensure.run(scope, row.parent, created)
         link.run(row.parent ?? null, created, scope, row.session)
+      } else if (row.kind === "compaction") {
+        touch.run(created, scope, row.session)
       } else if (row.kind !== "owner") {
         touch.run(created, scope, row.session)
         const step = row.kind === "usage" ? row : undefined

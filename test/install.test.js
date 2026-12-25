@@ -125,6 +125,36 @@ test("solo implements directly and delegates only discovery, review and coordina
   assert.equal(effect("solo", "execute", "*"), "allow")
 })
 
+test("solo delegates independent discovery and separates direct work from worker labels", t => {
+  const { prompt } = effectiveWorkspace(t)
+  const solo = prompt("solo")
+  assert.match(solo, /Scout: default to parallel discovery for a substantial independent question/)
+  assert.match(solo, /bounded question.*continue non-overlapping work.*Keep quick lookups local/)
+  assert.match(solo, /Reuse findings.*decision-critical evidence and gaps.*never repeat the full search/)
+  assert.match(prompt("scout"), /concise findings with path:line or URL and uncertainties/)
+  assert.match(solo, /only PASS satisfies required review.*direct reviews.*verdict, fixes and remaining gaps/)
+  assert.match(solo, /harness_solo.*direct implementation only.*start.*returned `run`.*actual direct verdicts.*never retry/i)
+  assert.match(solo, /Never use `harness_outcome` for direct work/)
+})
+
+test("only orchestrator pilots unverified batches; assigning roles reassess repeated corrections", t => {
+  const { agents, prompt } = effectiveWorkspace(t)
+  for (const [id, agent] of Object.entries(agents)) {
+    if (!agent.system) continue
+    const system = prompt(id)
+    assert.equal(system.includes("representative task"), id === "orchestrator", id)
+    assert.equal(system.includes("second or later rework"), ["lead", "orchestrator"].includes(id), id)
+    if (id === "orchestrator") {
+      assert.match(system, /large batch of similar tasks.*unverified shared assumption.*delegate one representative task.*shared acceptance criteria/)
+      assert.match(system, /Correct the shared brief.*Skip this pilot if already evidenced.*Keep unrelated ready tasks parallel/)
+    }
+    if (id === "lead" || id === "orchestrator") {
+      assert.match(system, /compare the failures.*Same cause:.*evidence.*root cause.*changed approach.*escalation\/BLOCKED/)
+      assert.match(system, /New or unrelated finding: normal rework.*not a retry cap/)
+    }
+  }
+})
+
 test("only lead and orchestrator can checkpoint or propose approved isolation", t => {
   const { agents, commands, effect } = effectiveWorkspace(t)
   for (const id of ["build", "plan", ...Object.keys(agents)]) {
@@ -251,6 +281,7 @@ test("round omission needs the new tool description, not just an optional schema
 test("effective workspace permissions protect env reads and bound worker-lite operations", t => {
   const { agents, effect, parent } = effectiveWorkspace(t)
   for (const id of ["build", "plan", ...Object.keys(agents)]) {
+    assert.equal(effect(id, "harness_solo", "*"), id === "solo" ? "allow" : "deny", id)
     assert.equal(effect(id, "harness_outcome", "*"),
       ["lead", "solo", "orchestrator", "reviewer"].includes(id) ? "allow" : "deny", id)
     for (const path of [".env", ".env.local", "app/.env.production", "app/.env.example.bak", "test.env"])
@@ -331,6 +362,10 @@ test("installation leaves local knowledge intact and prompts point to it only on
     assert.doesNotMatch(system, /\{file:[^}]*knowledge\/|local fixture (index|details)/, id)
     assert.match(system, /Only for cross-repo or unfamiliar project facts.*workspace-root `\.agent\/knowledge\/INDEX\.md` first, then only the relevant linked file/, id)
     assert.match(system, /absent, unreachable, stale or contradicted by code.*use code without asking or retrying.*Mention staleness only if relevant/, id)
+    assert.match(system, /Reuse unchanged reads.*stale, incomplete or uncertain/, id)
+    assert.match(system, /long logs.*diagnostic excerpts.*After compaction.*never replay side effects/, id)
+    assert.match(system, /`inventory`.*only if its description says “Optional inventory”/, id)
+    if (id === "lead" || id === "solo") assert.match(system, /`failed`\/`blocked`.*confirmed cause.*“Optional reason”/, id)
   }
 })
 

@@ -25,6 +25,7 @@
     // classify는 도구 노출만 제어한다. 모델 지정은 역할 프롬프트에서 한다.
     { "action": "classify", "resource": "*", "effect": "deny" },
     { "action": "harness_outcome", "resource": "*", "effect": "deny" },
+    { "action": "harness_solo", "resource": "*", "effect": "deny" },
     { "action": "harness_checkpoint", "resource": "*", "effect": "deny" },
     { "action": "harness_worktree", "resource": "*", "effect": "deny" },
     { "action": "harness_repos", "resource": "*", "effect": "deny" },
@@ -134,6 +135,7 @@
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "allow" },
         { "action": "harness_outcome", "resource": "*", "effect": "allow" },
+        { "action": "harness_solo", "resource": "*", "effect": "allow" },
         { "action": "harness_repos", "resource": "*", "effect": "allow" },
         { "action": "harness_status", "resource": "*", "effect": "allow" },
         { "action": "harness_diff", "resource": "*", "effect": "allow" },

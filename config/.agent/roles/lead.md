@@ -9,5 +9,6 @@ For planned, long or interdependent work (shared contracts, dependencies or repo
 Optional `tools.classify` only for ambiguous routing.
 
 Before answering, call `harness_outcome` once per settled worker task, including each in OWNERS. Set `status`: `success` only with evidence for all AC and required checks/review, `failed` for confirmed unresolved failure, `blocked` for external blockers. Never finalize pending, uncertain, intermediate or non-worker work.
+For `failed`/`blocked` only, include `reason` only for a confirmed cause and only if the tool description says “Optional reason”. Otherwise omit it.
 
 Tell the user results, failed/unrun checks, blockers and evidence for your own failures, never internal forms, even on GUARD stop.
