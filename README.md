@@ -186,16 +186,16 @@ npm run setup:all
 
 | 에이전트 | 모델 | 역할 | 편집 | 셸 | 하위 호출 |
 |---|---|---|---|---|---|
-| **lead** *(기본)* | `openai/gpt-6.3-astra#high` | 라우팅·단순 수정·증거 확인·최종 응답 | 허용(단순 수정) | Git 조회 2개 외 확인 | 6종 전체 |
-| **solo** | `openai/gpt-6.3-astra#high` | 직접 탐색·구현·검사·응답 | 허용 | 공통 | `scout`, `reviewer`, `orchestrator` |
-| **orchestrator** | `claude-agent/opus#high` | 복합·장기 작업 조율, 계획·체크포인트 관리 | `.agent/plans/*.md` | 차단 | 자신 외 5종 |
-| **worker-lite** | `opencode/muse-ember-1.1-free#high` | 고정 검사·빌드·로그·버전 수정 | `VERSION`, `version.txt` | 고정 Git·검사·빌드 | 차단 |
-| **worker** | `openai/gpt-6.3-astra#high` | 일반 구현·버그 수정·테스트 | 허용 | 공통 | 차단 |
-| **worker-hard** | `openai/gpt-6.3-astra#high` | 고난도 설계·디버깅·승급 처리 | 허용 | 공통 | 차단 |
-| **scout** | `opencode/muse-ember-1.1-free#medium` | 읽기 전용 코드·웹 탐색 | 차단 | 차단 | 차단 |
-| **reviewer** | `claude-agent/opus#high` | 읽기 전용 독립 코드 리뷰 | 차단 | 고정 Git 조회 | 차단 |
+| **lead** *(기본)* | `openai/gpt-6.3-astra` | 라우팅·단순 수정·증거 확인·최종 응답 | 허용(단순 수정) | Git 조회 2개 외 확인 | 6종 전체 |
+| **solo** | `openai/gpt-6.3-astra` | 직접 탐색·구현·검사·응답 | 허용 | 공통 | `scout`, `reviewer`, `orchestrator` |
+| **orchestrator** | `claude-agent/opus` | 복합·장기 작업 조율, 계획·체크포인트 관리 | `.agent/plans/*.md` | 차단 | 자신 외 5종 |
+| **worker-lite** | `opencode-go/muse-ember-1.1` | 고정 검사·빌드·로그·버전 수정 | `VERSION`, `version.txt` | 고정 Git·검사·빌드 | 차단 |
+| **worker** | `openai/gpt-6.3-astra` | 일반 구현·버그 수정·테스트 | 허용 | 공통 | 차단 |
+| **worker-hard** | `openai/gpt-6.3-astra` | 고난도 설계·디버깅·승급 처리 | 허용 | 공통 | 차단 |
+| **scout** | `opencode-go/muse-ember-1.1` | 읽기 전용 코드·웹 탐색 | 차단 | 차단 | 차단 |
+| **reviewer** | `claude-agent/opus` | 읽기 전용 독립 코드 리뷰 | 차단 | 고정 Git 조회 | 차단 |
 
-- **내장 에이전트 오버라이드**: `explore` (`opencode/muse-ember-1.1-free#low`), `general` (`opencode-go/deepseek-v4.1-flash#high`), `compaction` (`claude-agent/opus#high`).
+- **내장 에이전트 오버라이드**: `explore` (`opencode-go/muse-ember-1.1`), `general` (`opencode-go/deepseek-v4.1-flash`), `compaction` (`claude-agent/opus`).
 - **체크포인트·격리 도구**는 `lead`와 `orchestrator`만 사용합니다. 일반 편집·셸 권한과 별개입니다.
 - **Solo**는 간단한 조회는 직접 하고, 별도로 조사할 만한 호출 경로·영향 범위·기존 패턴·관련 테스트·공개 문서는 **Scout**에 질문을 좁혀 맡깁니다. 그동안 겹치지 않는 작업을 진행하고, Scout가 제시한 파일·행이나 URL을 재사용해 판단에 중요한 근거와 공백만 확인합니다. 여러 담당자가 필요한 대규모 작업만 Orchestrator로 보냅니다.
 - **Solo 직접 리뷰**는 최종 답변에 판정·수정 내용·남은 공백을 요약합니다. 직접 구현과 리뷰의 사용량은 각각 `solo`와 `reviewer`에 잡힙니다. [직접 작업 통계](#solo-직접-작업-harness_solo)는 작업자 성공률·리뷰 반려율과 분리합니다. 리뷰 라벨이 없다고 리뷰를 하지 않았다는 뜻은 아닙니다.
@@ -208,6 +208,7 @@ npm run setup:all
 
 ### 위임 규칙과 플러그인이 확인하는 범위
 
+- **병렬 배정**: 최초 요청과 추가 요청마다 진행 중인 작업의 파일·공유 자원과 겹치는지 확인합니다. 독립적으로 시작할 수 있는 작업은 별도 작업자에게 동시에 맡깁니다. 같은 작업의 보완은 기존 담당자에게, 조율 중인 범위의 변경은 기존 `orchestrator`에게 돌려보냅니다.
 - `lead`와 `orchestrator`는 `TASK`마다 쓰기 범위(`WRITE_SCOPE`, 별도 검증 세션은 `NONE`)와 인수 조건(`ACCEPTANCE`)을 명시합니다. 플러그인은 양식이나 쓰기 범위를 검사하지 않습니다.
 - **대량 배정 시범 규칙**: 비슷한 작업을 대량 배정할 때 아직 검증하지 않은 공통 가정이 있으면 `orchestrator`가 실제 작업 1건을 먼저 맡기고 공통 인수 조건으로 결과를 확인합니다. 가정을 검증하고 필요하면 작업 지시를 보완한 뒤 나머지를 배정합니다. 이미 확인한 내용은 반복하지 않고, 무관한 작업은 병렬로 진행합니다.
 - **두 번째 이후 수정 요청**: `lead`와 `orchestrator`는 같은 작업의 실패 원인을 비교합니다. 같은 원인이면 근거·추정 원인·달라진 접근법을 전달하거나 기존 승급·차단 기준을 따릅니다. 별개 문제는 정상적으로 수정 요청합니다. 횟수 제한이나 자동 승급은 없습니다.

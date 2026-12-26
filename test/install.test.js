@@ -92,22 +92,22 @@ function effectiveWorkspace(t, prepare = noop) {
   return { agents, commands, effect, parent, prompt }
 }
 
-test("linked workspace assigns the expected model and variant to every role", t => {
+test("linked workspace assigns models without overriding default effort", t => {
   const { agents } = effectiveWorkspace(t)
   const models = Object.fromEntries(Object.entries(agents).map(([id, agent]) => [id, agent.model]))
   assert.deepEqual(models, {
     build: undefined,
-    explore: "opencode/muse-ember-1.1-free#low",
-    general: "opencode-go/deepseek-v4.1-flash#high",
-    compaction: "claude-agent/opus#high",
-    lead: "openai/gpt-6.3-astra#high",
-    solo: "openai/gpt-6.3-astra#high",
-    orchestrator: "claude-agent/opus#high",
-    scout: "opencode/muse-ember-1.1-free#medium",
-    reviewer: "claude-agent/opus#high",
-    "worker-lite": "opencode/muse-ember-1.1-free#high",
-    worker: "openai/gpt-6.3-astra#high",
-    "worker-hard": "openai/gpt-6.3-astra#high",
+    explore: "opencode-go/muse-ember-1.1",
+    general: "opencode-go/deepseek-v4.1-flash",
+    compaction: "claude-agent/opus",
+    lead: "openai/gpt-6.3-astra",
+    solo: "openai/gpt-6.3-astra",
+    orchestrator: "claude-agent/opus",
+    scout: "opencode-go/muse-ember-1.1",
+    reviewer: "claude-agent/opus",
+    "worker-lite": "opencode-go/muse-ember-1.1",
+    worker: "openai/gpt-6.3-astra",
+    "worker-hard": "openai/gpt-6.3-astra",
   })
 })
 
@@ -149,6 +149,8 @@ test("only orchestrator pilots unverified batches; assigning roles reassess repe
       assert.match(system, /Correct the shared brief.*Skip this pilot if already evidenced.*Keep unrelated ready tasks parallel/)
     }
     if (id === "lead" || id === "orchestrator") {
+      assert.match(system, /on every follow-up.*active assignments.*Dispatch independent ready tasks to separate workers in parallel/)
+      assert.match(system, /disjoint write scopes.*generated files, lockfiles and shared runtime state.*Reuse the original session/)
       assert.match(system, /compare the failures.*Same cause:.*evidence.*root cause.*changed approach.*escalation\/BLOCKED/)
       assert.match(system, /New or unrelated finding: normal rework.*not a retry cap/)
     }
@@ -228,7 +230,7 @@ test("composed roles keep the forms they send, boundaries and independent checks
       assert.match(task, /^- ACCEPTANCE:\n  - AC1: <one testable condition per ID>$/m)
       assert.match(system, /Children inherit all limits; only narrow scope.*Only orchestrator maintains the plan/)
       assert.match(system, /Keep worker, verification and reviewer sessions separate/)
-      assert.match(system, /One owner per task.*never parallel tiers/)
+      assert.match(system, /One owner per task.*never run multiple tiers on the same task in parallel/)
       assert.match(system, /worker-lite: fixed local checks.*\n- worker: default.*\n- worker-hard: direct TASK/)
       assert.match(system, /Only for ESCALATION.*after the owner finishes.*same child sessionID.*full escalation/)
       assert.match(system, /Start an independent reviewer.*CHANGES_REQUIRED.*rerun affected checks.*INCONCLUSIVE.*Only PASS/)
@@ -333,6 +335,8 @@ test("installed roles have soft context budgets without sacrificing evidence or 
       id === "worker-lite" ? ["8 log lines per check"] : [], id)
   }
   for (const id of ["scout", "worker-lite"]) assert.equal(agents[id].steps, 30)
+  assert.equal(agents.reviewer.steps, 60)
+  assert.equal(agents.worker.steps, 160)
   for (const id of ["lead", "orchestrator", "worker-lite", "worker", "worker-hard"]) {
     assert.match(prompt(id), /Only listed paths are writable; READ_ONLY takes precedence/)
     assert.match(prompt(id), /each original AC id.*PASS \| FAIL \| UNVERIFIED.*check reference or reason/)
