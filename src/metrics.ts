@@ -32,7 +32,7 @@ const known = new Set([
   "subagent", "question", "webfetch", "websearch", "harness_outcome", "harness_checkpoint", "harness_worktree",
   "harness_repos", "harness_status", "harness_diff", "harness_changes",
   "openai", "anthropic", "google", "opencode", "github-copilot", "claude-agent", "opencode-go",
-  "gpt-5", "gpt-6.3-astra", "opus", "sonnet", "muse-ember-1.1-free", "deepseek-v4.1-flash",
+  "gpt-5", "gpt-6.3-astra", "opus", "sonnet", "muse-ember-1.1-free", "muse-ember-1.1", "deepseek-v4.1-flash",
 ])
 
 function label(id: string) {

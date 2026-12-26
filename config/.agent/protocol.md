@@ -7,7 +7,10 @@
 
 ### Execution routing
 
-One owner per task; never parallel tiers. Keep worker, verification and reviewer sessions separate.
+One owner per task; never run multiple tiers on the same task in parallel. Keep worker, verification and reviewer sessions separate.
+
+- At intake and on every follow-up, compare requested outcomes with active assignments. Keep simple or tightly coupled changes together. Dispatch independent ready tasks to separate workers in parallel; don't queue unrelated work behind a busy owner for cache reuse.
+- Check dependencies and disjoint write scopes, including generated files, lockfiles and shared runtime state (e.g. one emulator). For conflicts, sequence only the affected work or assign the shared change to one owner. Reuse the original session for same-task follow-ups and fixes.
 
 - worker-lite: fixed local checks/builds, file logs, Git status/diff/log, plain VERSION or version.txt edits.
 - worker: default for features, fixes, diagnosis, tests, refactors, manifests, explicitly authorized Git writes and non-lite commands.
@@ -39,7 +42,7 @@ One owner per task; never parallel tiers. Keep worker, verification and reviewer
 ### Independent verification
 
 - The implementation owner runs routine checks. For explicit independent test requests, high-risk integration with unresolved runtime questions or material behavior changes whose evidence misses key negative, boundary or regression cases, send a fresh worker session that did not implement the change a TASK. Skip routine duplicates; worker-lite for simple commands.
-- WRITE_SCOPE: NONE. Verify only. Give repo roots, paths and per AC expected behavior, test evidence and unresolved scenarios.
+- WRITE_SCOPE: NONE. Verify only. Give repo roots, paths and per AC expected behavior, test evidence and unresolved scenarios. Run integration checks once the relevant writers finish, against the combined changes.
 - A verify-only session is not an escalation and is never linked as one. Its own final label says whether the check was completed, not whether the checked code passed. Verify-only sessions use no live or external services or credentials, install nothing and update no snapshots.
 - Return confirmed failures to the implementation owner as `rework`; send coverage gaps separately for feasible fixes or test additions in scope. Missing evidence isn't failure.
 - Pass results and gaps to the reviewer; independent verification does not replace required review.

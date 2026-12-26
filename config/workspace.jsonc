@@ -84,16 +84,16 @@
         { "action": "astgrep_find_code", "resource": "*", "effect": "allow" },
       ],
     },
-    "explore": { "model": "opencode/muse-ember-1.1-free#low" },
-    "general": { "model": "opencode-go/deepseek-v4.1-flash#high" },
-    "compaction": { "model": "claude-agent/opus#high" },
+    "explore": { "model": "opencode-go/muse-ember-1.1" },
+    "general": { "model": "opencode-go/deepseek-v4.1-flash" },
+    "compaction": { "model": "claude-agent/opus" },
 
     // system은 이 설정 파일 기준으로 역할과 필요한 통신 양식만 조합한다.
     // 단순한 변경은 lead가 직접 수정하고, 복잡한 구현은 작업자에게 맡긴다.
     "lead": {
       "description": "Routes by scope and difficulty, handles simple changes directly, checks evidence and communicates with the user.",
       "mode": "primary",
-      "model": "openai/gpt-6.3-astra#high",
+      "model": "openai/gpt-6.3-astra",
       "steps": 40,
       "permissions": [
         { "action": "classify", "resource": "*", "effect": "allow" },
@@ -131,7 +131,7 @@
     "solo": {
       "description": "Implements and verifies changes directly. Optional discovery, independent review or large-project coordination.",
       "mode": "primary",
-      "model": "openai/gpt-6.3-astra#high",
+      "model": "openai/gpt-6.3-astra",
       "permissions": [
         { "action": "edit", "resource": "*", "effect": "allow" },
         { "action": "harness_outcome", "resource": "*", "effect": "allow" },
@@ -158,7 +158,7 @@
     "orchestrator": {
       "description": "Coordinates dependent workstreams, repository boundaries, integration checks and risk-based review.",
       "mode": "subagent",
-      "model": "claude-agent/opus#high",
+      "model": "claude-agent/opus",
       "steps": 60,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
@@ -196,7 +196,7 @@
     "scout": {
       "description": "Read-only discovery of code paths, reusable patterns, dependencies and relevant tests.",
       "mode": "subagent",
-      "model": "opencode/muse-ember-1.1-free#medium",
+      "model": "opencode-go/muse-ember-1.1",
       "steps": 30,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
@@ -225,8 +225,8 @@
     "reviewer": {
       "description": "Independent read-only review against requirements, actual changes and verification evidence.",
       "mode": "subagent",
-      "model": "claude-agent/opus#high",
-      "steps": 30,
+      "model": "claude-agent/opus",
+      "steps": 60,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
         { "action": "harness_outcome", "resource": "*", "effect": "allow" },
@@ -256,7 +256,7 @@
     "worker-lite": {
       "description": "Fixed local checks, builds, log inspection, Git queries and plain VERSION/version.txt edits.",
       "mode": "subagent",
-      "model": "opencode/muse-ember-1.1-free#high",
+      "model": "opencode-go/muse-ember-1.1",
       "steps": 30,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
@@ -295,8 +295,8 @@
     "worker": {
       "description": "Default for feature implementation, bug fixes, diagnosis, tests and refactoring.",
       "mode": "subagent",
-      "model": "openai/gpt-6.3-astra#high",
-      "steps": 80,
+      "model": "openai/gpt-6.3-astra",
+      "steps": 160,
       "permissions": [
         { "action": "subagent", "resource": "*", "effect": "deny" },
         { "action": "codenav_lsp_goto_definition", "resource": "*", "effect": "allow" },
@@ -315,7 +315,7 @@
     "worker-hard": {
       "description": "Direct assignment for complex architecture, concurrency, migrations or hard debugging; also handles worker escalations.",
       "mode": "subagent",
-      "model": "openai/gpt-6.3-astra#high",
+      "model": "openai/gpt-6.3-astra",
       "steps": 80,
       "permissions": [
         { "action": "subagent", "resource": "*", "effect": "deny" },
