@@ -4,6 +4,7 @@ import { checkpointTool } from "./checkpoint.js"
 import { history } from "./database.js"
 import { gitTools } from "./git-tools.js"
 import { checkNavigation, failureGuard } from "./guard.js"
+import { incrementalContext } from "./progress.js"
 import { collector, contextWindow, hash, measure, types } from "./metrics.js"
 import { report } from "./report.js"
 import { Stats } from "./rpc.js"
@@ -23,9 +24,13 @@ export default Plugin.define({
     const controller = new AbortController()
     const collect = collector()
     const context = contextWindow()
+    const progress = incrementalContext()
     let degraded = false
     let stopped = false
 
+    await ctx.session?.hook?.("context", event => {
+      try { progress.context(event) } catch { degraded = true }
+    })
     const guard = failureGuard()
     await ctx.tool.hook("execute.before", event => {
       checkNavigation(workspace, event)
@@ -95,8 +100,8 @@ export default Plugin.define({
         // V2.5.1's public RPC location selector only carries a directory.
         const requested = input && typeof input === "object" && "workspaceID" in input ? input.workspaceID : undefined
         if (requested !== workspaceID) return "현재 워크스페이스의 통계를 확인할 수 없습니다."
-        const warning = stopped ? "수집이 중단되었습니다.\n"
-          : degraded ? "수집 중 일부 기록이 누락되었을 수 있습니다.\n" : ""
+        const warning = (stopped ? "수집이 중단되었습니다.\n"
+          : degraded ? "수집 중 일부 기록이 누락되었을 수 있습니다.\n" : "") + progress.report()
         try {
           return warning + report(records.read(), records.usage(), records.tasks(), records.tracking())
         } catch {

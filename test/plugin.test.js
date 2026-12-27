@@ -116,6 +116,24 @@ async function fixture(events, { scope = location, stream = "open", check, recor
   }
 }
 
+test("only outgoing context gets lookup references; stats retain counts, not payloads", async () => {
+  const output = "private-result".repeat(60)
+  const messages = ["one", "two"].flatMap(id => [
+    { role: "assistant", content: [{ type: "tool-call", name: "read", id, input: { path: "private-path" } }] },
+    { role: "tool", content: [{ type: "tool-result", name: "read", id, result: { type: "text", value: output } }] },
+  ])
+  await fixture([], { check: async (summary, _, hooks) => {
+    const request = { messages, system: [], sessionID: "private-session" }
+    await hooks.get("context")(request)
+    assert.match(request.messages.at(-1).content[0].result.value, /identical/)
+    assert.equal(messages.at(-1).content[0].result.value, output)
+    const text = await summary({})
+    assert.match(text, /적용 요청 1 · 참조 대체 1/)
+    assert.doesNotMatch(text + readFileSync(file, "latin1"), /private-path|private-result/)
+  } })
+  assert.doesNotMatch((await fixture([])).text, /증분 탐색/)
+})
+
 test("registered tools use the clone parent, respect denials and keep public metric labels", async () => {
   const plan = "test.md", plans = join(temp, ".agent/plans")
   mkdirSync(plans, { recursive: true })
