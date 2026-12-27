@@ -7,13 +7,14 @@ import { Error as ToolError, type ToolHooks } from "@opencode/plugin/promise/too
 
 type Before = ToolHooks["execute.before"]
 type After = ToolHooks["execute.after"]
-type Session = { agent: string; child: boolean; since: number; held: number }
+type Session = { agent: string; child: boolean; since: number; held: number; riskShown: boolean }
 type Failure = { session: Session; signature: string; settled: number; still: number; total: number }
 
 const edits = new Set(["edit", "write", "patch"])
 const covered = new Set(["shell", "read", "glob", "grep", ...edits])
 const children = new Set(["orchestrator", "scout", "qa", "reviewer", "worker-lite", "worker", "worker-hard"])
 const warn = "GUARD: Repeated failure. Change approach before rerunning."
+const risk = "RISK: Reproduce the narrowest failing case before repeating the costly command, then run the full required check."
 const leadStop = "GUARD: Stop this approach. Make no further attempts at it. Tell the user what failed and show the evidence."
 const stop = 'GUARD: Stop this approach. Make no further attempts at it. Return RESULT with the evidence and "GUARD: repeated failure". The parent decides on escalation. Missing permissions or external prerequisites are BLOCKED, not an escalation.'
 
@@ -129,7 +130,7 @@ export function failureGuard() {
   const secret = randomBytes(32)
   const digest = (...parts: unknown[]) => createHmac("sha256", secret).update(JSON.stringify(parts)).digest("hex")
   const sessions = new Map<string, Session>()
-  const starts = new Map<string, number>()
+  const starts = new Map<string, { order: number; time: number }>()
   const failures = new Map<string, Failure>()
   // Hook order, not wall time: simultaneous starts and settlements can share a millisecond.
   let sequence = 0
@@ -148,7 +149,7 @@ export function failureGuard() {
     const id = callID(event)
     const start = starts.get(id)
     starts.delete(id)
-    if (start === undefined || start < session.since) return 0
+    if (!start || start.order < session.since) return 0
     const result = outcome(event)
     const { input } = event
     if (result === undefined || !(record(input) || typeof input === "string")) return 0
@@ -162,16 +163,18 @@ export function failureGuard() {
       }
       return 0
     }
+    const hint = event.tool === "shell" && !event.codemode && !session.riskShown
+      && Date.now() - start.time >= 60_000 ? "risk" : 0
     const signature = digest(...result)
     const last = failures.get(key)
     const same = last?.session === session && last.signature === signature
-    if (same && start < last.settled) return 0
+    if (same && start.order < last.settled) return hint
     const still = same ? last.still + 1 : 1
     const total = same ? last.total + 1 : 1
     remember(failures, key, { session, signature, settled: ++sequence, still, total })
     if (still === 3 || (total >= 5 && (total - 5) % 3 === 0)) return 2
     if (still === 2 || total === 3) return 1
-    return 0
+    return hint
   }
 
   return {
@@ -183,10 +186,10 @@ export function failureGuard() {
       if (session?.agent !== agent) {
         sessions.delete(key)
         if (!covered.has(event.tool)) return
-        session = { agent, child: children.has(event.agent), since: ++sequence, held: 0 }
+        session = { agent, child: children.has(event.agent), since: ++sequence, held: 0, riskShown: false }
       }
       remember(sessions, key, session)
-      if (covered.has(event.tool)) remember(starts, callID(event), ++sequence)
+      if (covered.has(event.tool)) remember(starts, callID(event), { order: ++sequence, time: Date.now() })
     }),
 
     after: advisory((event: After) => {
@@ -195,7 +198,8 @@ export function failureGuard() {
       const session = sessions.get(key)
       if (!session || session.agent !== digest(event.agent)) return
       remember(sessions, key, session)
-      const level = observe(session, event)
+      const notice = observe(session, event)
+      const level = notice === "risk" ? 0 : notice
       if (event.codemode) {
         session.held = Math.max(session.held, level)
       } else if (level || session.held) {
@@ -203,6 +207,9 @@ export function failureGuard() {
         const halt = event.agent === "lead" || event.agent === "solo" ? leadStop : stop
         append(event, prefix + (Math.max(session.held, level) === 2 ? halt : warn))
         session.held = 0
+      } else if (notice === "risk") {
+        append(event, risk)
+        session.riskShown = true
       }
     }),
 
@@ -216,6 +223,7 @@ export function failureGuard() {
         return
       }
       session.since = ++sequence
+      session.riskShown = false
       // A child resumes the same task; a held Code Mode notice still awaits delivery.
       remember(sessions, key, session)
       for (const row of failures.values()) {

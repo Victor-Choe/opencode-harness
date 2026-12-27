@@ -769,6 +769,192 @@ function profileSection(text) {
   return text.split("\n\n").find(section => section.startsWith("품질 · 프로필별"))
 }
 
+const leadID = "ses_private_lead", reviewerID = "ses_private_reviewer"
+function assignments(...ids) {
+  return [session(leadID), session(reviewerID, leadID), ...ids.flatMap((id, i) =>
+    [session(id, leadID), ...step(id, "worker", i * 3 + 1, 0)])]
+}
+
+async function sequence(mark, task, labels, lesson = "tests") {
+  for (const label of labels) {
+    const [status, round] = label.split(":")
+    const reviewer = ["finding", "changes_required", "pass", "inconclusive"].includes(status)
+    const extra = status === "finding" ? { lesson } : {}
+    if (round) extra.round = Number(round)
+    assert.ok(await mark(reviewer ? "reviewer" : "lead", reviewer ? reviewerID : leadID, task,
+      status === "finding" ? "changes_required" : status, extra), label)
+  }
+}
+const success = ["finding:1", "rework", "pass:2", "success"]
+
+test("P1b S1a: pre-upgrade owners and marks survive alongside distinct builds and unavailable builds", async () => {
+  const agent = { async list() { return { location, data: agents() } } }
+  await fixture(assignments("ses_old"), { agent, record: mark => sequence(mark, "ses_old", ["rework", "success"]) })
+  const old = new DatabaseSync(file)
+  try { old.exec("DROP TABLE review_lessons; DROP TABLE task_builds") } finally { old.close() }
+  await fixture([...step("ses_old", "worker", 4, 0), ...assignments("ses_other", "ses_unreadable")], { agent,
+    record: mark => sequence(mark, "ses_other", success) })
+  const db = new DatabaseSync(file)
+  try {
+    assert.equal(rows("SELECT * FROM task_builds").length, 2)
+    db.prepare("UPDATE task_builds SET build=CASE WHEN substr(session,1,10)=? THEN 'unavailable' ELSE 'b1-000000000000' END")
+      .run(shortID("ses_unreadable"))
+  } finally { db.close() }
+  const { text } = await fixture(assignments("ses_current"), { agent })
+  const section = profileSection(text)
+  assert.match(section, /legacy · 차단 0 · 미판정 0\n  첫 시도 성공 0\.0% .*최종 성공 100\.0% .*재작업 100\.0%/)
+  assert.match(section, /unavailable · 차단 0 · 미판정 1/)
+  assert.match(section, /b1-000000000000 · 차단 0 · 미판정 0/)
+  assert.equal(section.match(/b1-\w+/g).length, 2)
+  assert.equal(new Set(section.match(/p1-\w+/g)).size, 1)
+  assert.match(text, /검증된 교훈 · tests 1/)
+})
+
+test("S1a: two subscribers cannot replay or replace lessons, and tree pruning cascades", async () => {
+  const task = "ses_task"
+  await fixture(assignments(task), { record: async first => {
+    await sequence(first, task, ["finding", "pass:2"])
+    await fixture([...step(task, "worker", 5, 0)], { record: async second => {
+      await sequence(second, task, ["finding", "rework", "pass:2"], "migration")
+      assert.deepEqual(rows("SELECT passed FROM review_lessons").map(row => row.passed), [null])
+      await sequence(first, task, ["pass:3", "success"])
+      await sequence(second, task, ["pass:3", "success"])
+    } })
+  } })
+  assert.equal(rows("SELECT * FROM task_builds").length, 1)
+  assert.deepEqual(rows("SELECT * FROM review_lessons").map(r => [r.lesson, r.reworks, r.passed]), [["tests", 0, 3]])
+  await fixture(Array.from({ length: 128 }, (_, i) => session(`ses_root${i}`, undefined, 100 + i)))
+  for (const table of ["review_lessons", "task_builds", "task_marks"]) assert.deepEqual(rows(`SELECT * FROM ${table}`), [])
+})
+
+test("S1a: optional build and lesson write failures preserve owners, labels and the tool result", async () => {
+  await fixture([])
+  const db = new DatabaseSync(file)
+  try {
+    for (const name of ["task_builds", "review_lessons"])
+      db.exec(`CREATE TRIGGER fail_${name} BEFORE INSERT ON ${name} BEGIN SELECT RAISE(ABORT,'private-error'); END`)
+  } finally { db.close() }
+  const { text } = await fixture(assignments("ses_failure"), { record: mark => sequence(mark, "ses_failure", success) })
+  assert.match(text, /일부 기록/)
+  assert.match(text, /최종 성공 100\.0%/)
+  assert.doesNotMatch(text, /private-error|검증된 교훈/)
+  assert.equal(rows("SELECT * FROM task_marks").length, 4)
+  assert.deepEqual(rows("SELECT * FROM task_builds"), [])
+  assert.deepEqual(rows("SELECT * FROM review_lessons"), [])
+})
+
+test("P1c: only finalized complete chains supply per-task step sums and cache-inclusive token means", async () => {
+  const ids = ["ses_a", "ses_b", "ses_open", "ses_partial", "ses_missing", "ses_pending", "ses_incomplete"]
+  const events = assignments(...ids)
+  const missing = step("ses_missing", "worker", 41, 0)
+  delete missing[1].data.tokens
+  events.push(...missing, step("ses_partial", "worker", 42, 0)[1], step("ses_pending", "worker", 43, 0)[0],
+    step("ses_incomplete", "worker", 0, 0)[0],
+    session("ses_hop", leadID), ...step("ses_hop", "worker-hard", 44, 0), ...step("ses_hop", "worker-hard", 45, 0))
+  const { text } = await fixture(events, { record: async mark => {
+    assert.ok(await mark("lead", leadID, "ses_a", "escalated", { next_session_id: "ses_hop" }))
+    for (const task of ids.filter(id => id !== "ses_open")) await sequence(mark, task, ["success"])
+  } })
+  assert.match(profileSection(text), /인과 아님.*\n.*미판정 1\n  첫 시도 성공 83\.3% .*최종 성공 100\.0% .*재작업 0\.0% .*\n  작업당 평균 · 단계 합 2ms · 토큰 40 \(2건\)/)
+})
+
+test("L1a: verified lessons require ordered finding, correction, later PASS and success without later rejection", async () => {
+  const invalid = [
+    ["changes_required:1", ...success.slice(1)], success.slice(1), ["finding:1", "pass:2", "success"],
+    ["finding:1", "rework", "success"], success.slice(0, -1),
+    ["rework", "finding:1", "pass:2", "success"], ["finding:1", "pass:2", "rework", "success"],
+    ["finding:2", "rework", "pass:1", "success"], ["finding:1", "rework", "success", "pass:2"],
+    ["pass:2", "finding:1", "rework", "pass:2", "success"],
+    [...success, "changes_required:3"], [...success, "inconclusive:3"],
+    ...["blocked", "failed"].map(final => [...success.slice(0, -1), final]),
+  ]
+  const ids = invalid.map((_, i) => `ses_bad${i}`)
+  const { text } = await fixture(assignments(...ids, "ses_good"), { record: async mark => {
+    for (const [i, labels] of invalid.entries()) await sequence(mark, ids[i], labels)
+    for (const [role, actor, status, lesson] of [
+      ["lead", leadID, "success", "tests"], ["lead", leadID, "rework", "tests"],
+      ["worker", leadID, "changes_required", "tests"], ["reviewer", reviewerID, "pass", "tests"],
+      ["reviewer", reviewerID, "inconclusive", "tests"], ["reviewer", reviewerID, "changes_required", "constructor"],
+      ["reviewer", reviewerID, "changes_required", "private-lesson"],
+    ]) assert.equal(await mark(role, actor, "ses_good", status, { lesson }), false)
+    await sequence(mark, "ses_good", success)
+  } })
+  assert.match(text, /검증된 교훈 · tests 1\n/)
+  // A PASS is still recorded before an absent/failed final or a subsequent rejection.
+  assert.deepEqual(rows("SELECT task FROM review_lessons WHERE passed IS NOT NULL").map(r => r.task.slice(0, 10)).sort(),
+    [ids[4], ...ids.slice(-4), "ses_good"].map(shortID).sort())
+})
+
+test("F2: lesson paths exclude workspace ancestors and outside targets, not matching directories inside", async () => {
+  const { lessonHints } = await import(join(root, "dist/lessons.js"))
+  const workspace = join(temp, "tests/workspace")
+  const hints = lessonHints({ workspace, directory: join(workspace, "repo"), lookup: () => true })
+  const edit = (id, path) => hints("worker", id, [path], false)
+  assert.deepEqual(edit("a", join(workspace, "repo/src/a.ts")), [])
+  assert.deepEqual(edit("a", join(temp, "tests/workspace-other/tests/a.ts")), [])
+  assert.deepEqual(edit("a", "../../tests/a.ts"), [])
+  assert.deepEqual(edit("a", "tests/../src/a.ts"), [])
+  const expected = ["LESSON (tests): Add a regression case that fails before the fix and exercises the changed behavior."]
+  assert.deepEqual(edit("a", join(workspace, "repo/tests/a.ts")), expected)
+  assert.deepEqual(edit("b", "tests/a.ts"), expected)
+})
+
+test("F1 L1b S1b: only matching later direct calls reuse fixed hints; no raw evidence or free text in storage", async () => {
+  const lessons = ["tests", "migration", "contract", "dependency"]
+  const ids = lessons.map(x => `ses_private_${x}`)
+  const scope = { ...location, directory: temp }
+  const events = [...assignments(...ids), session("ses_hop", leadID), ...step("ses_hop", "worker-hard", 50, 0)]
+  await fixture(events.map(e => ({ ...e, location: scope })), {
+    scope, agent: { async list() { return { location: scope, data: agents() } } },
+    record: async mark => {
+      assert.ok(await mark("lead", leadID, ids[0], "escalated", { next_session_id: "ses_hop" }))
+      assert.equal(await mark("reviewer", reviewerID, ids[0], "changes_required", { lesson: "private-lesson-text" }), false)
+      for (const [i, id] of ids.entries()) await sequence(mark, id, success, lessons[i])
+    },
+  })
+  const check = hooks => async (sessionID, tool, input, overrides = {}) => {
+    const call = { sessionID, tool, input, id: "private-call", messageID: "private-message", agent: "worker",
+      status: "completed", result: { content: "private-output", metadata: { status: "completed", exit: 0 } }, ...overrides }
+    await hooks.get("execute.after")(call)
+    return call.result.content.split("\n").filter(line => line.startsWith("LESSON")).join("\n")
+  }
+  const path = { path: "private-path/tests/a.ts" }
+  await fixture([], { scope, check: async (_, tools, hooks) => {
+    assert.match(tools.get("harness_outcome").description, /Optional lesson/)
+    const call = check(hooks)
+    for (const id of [ids[0], "ses_hop"]) assert.equal(await call(id, "edit", path), "")
+    for (const agent of ["lead", "reviewer", "scout", "qa", "orchestrator", "unknown"])
+      assert.equal(await call("ses_later", "edit", path, { agent }), "")
+    for (const overrides of [{ codemode: true }, { status: "error", error: { message: "private-error" } }])
+      assert.equal(await call("ses_later", "edit", path, overrides), "")
+    assert.equal(await call("ses_later", "read", path), "")
+    assert.equal(await call("ses_later", "edit", { path: "src/contest.ts" }), "")
+    assert.equal(await call("ses_later", "edit", path), "LESSON (tests): Add a regression case that fails before the fix and exercises the changed behavior.")
+    assert.equal(await call("ses_later", "write", path), "")
+    assert.equal(await call("ses_later", "write", { filePath: "migrations/1.sql" }, { agent: "worker-lite" }),
+      "LESSON (migration): Review upgrade, rollback and data integrity. Execute them only on disposable test data within the task's scope, never on live data.")
+    assert.equal(await call("ses_later", "patch", "*** Update File: a.proto\n*** Add File: package.json", { agent: "worker-hard" }),
+      "LESSON (contract): Check both producers and consumers for compatibility with the changed contract.\n" +
+      "LESSON (dependency): Check manifest and lockfile consistency. Only if the task authorizes installs, validate a clean install in a disposable copy; otherwise report it as unverified.")
+    const shell = (command, exit = 0) => call("ses_solo", "shell", { command, workdir: "private-path" },
+      { agent: "solo", result: { content: "private-output", metadata: { status: "completed", exit } } })
+    assert.equal(await shell("npm test && npm run build"), "")
+    assert.equal(await shell("npm test private-command", 1), "")
+    assert.match(await shell("npm test private-command"), /LESSON \(tests\)/)
+    assert.equal(await shell("pytest"), "")
+  } })
+  await fixture([], { scope: { ...scope, workspaceID: "other" }, check: async (_, __, hooks) => {
+    assert.equal(await check(hooks)("ses_other", "edit", path), "")
+  } })
+  assert.doesNotMatch(readFileSync(file, "latin1"), /private|LESSON|regression case/)
+  const db = new DatabaseSync(file)
+  try { db.exec("UPDATE review_lessons SET lesson='injected text'") } finally { db.close() }
+  await fixture([], { scope, check: async (summary, _, hooks) => {
+    assert.doesNotMatch(await summary({}), /injected|검증된 교훈/)
+    assert.equal(await check(hooks)("ses_new", "edit", path), "")
+  } })
+})
+
 const pending = () => rows("SELECT * FROM pending_escalations")
 
 test("one escalation before the replacement starts gives the same report as one after it starts", async () => {
@@ -1034,12 +1220,15 @@ test("profiles follow the first observed step across live changes, late events, 
   } })
   const section = profileSection(text)
   assert.match(section, /기록.*누락.*과대평가/)
-  assert.match(section, /p1-[a-f0-9]{12} · 차단 0 · 미판정 0\n  첫 시도 성공 0\.0% \(0\/1\) · 최종 성공 100\.0% \(1\/1\)/)
-  assert.match(section, /p1-[a-f0-9]{12} · 차단 0 · 미판정 0\n  첫 시도 성공 100\.0% \(1\/1\) · 최종 성공 100\.0% \(1\/1\)/)
+  assert.match(section, /p1-[a-f0-9]{12} · b1-[a-f0-9]{12} · 차단 0 · 미판정 0\n  첫 시도 성공 0\.0% \(0\/1\) · 최종 성공 100\.0% \(1\/1\)/)
+  assert.match(section, /p1-[a-f0-9]{12} · b1-[a-f0-9]{12} · 차단 0 · 미판정 0\n  첫 시도 성공 100\.0% \(1\/1\) · 최종 성공 100\.0% \(1\/1\)/)
   assert.equal(new Set(section.match(/p1-\w+/g)).size, 2)
   assert.equal(reads, 3)
   data[2].steps++
-  assert.equal(profileSection((await fixture(step(first, "worker", 21, 0), { agent })).text), section)
+  // Resume adds a step to the same group without changing identity or rates.
+  assert.match(section, /단계 합 5ms · 토큰 100/)
+  assert.equal(profileSection((await fixture(step(first, "worker", 21, 0), { agent })).text),
+    section.replace("단계 합 5ms · 토큰 100", "단계 합 6ms · 토큰 120"))
   assert.equal(reads, 3)
   assert.doesNotMatch(readFileSync(file, "latin1") + text, /private/)
   const db = new DatabaseSync(file, { readOnly: true })
@@ -1049,7 +1238,7 @@ test("profiles follow the first observed step across live changes, late events, 
     const id = s => profiles.find(p => p.session.startsWith(shortID(s))).profile
     assert.notEqual(id(first), id(fresh))
     assert.equal(id(next), id(fresh))
-    assert.ok(section.includes(`${id(first)} · 차단 0 · 미판정 0\n  첫 시도 성공 0.0%`))
+    assert.match(section, new RegExp(`${id(first)} · b1-[a-f0-9]{12} · 차단 0 · 미판정 0\n  첫 시도 성공 0.0%`))
   } finally { db.close() }
 })
 
@@ -1066,9 +1255,9 @@ test("a provider, model or variant reload before lookup leaves the original task
     } },
   })
   assert.equal(reads, 4)
-  assert.match(profileSection(text), /unknown · 차단 0 · 미판정 3/)
+  assert.match(profileSection(text), /unknown · b1-[a-f0-9]{12} · 차단 0 · 미판정 3/)
   assert.match(text, /모델 불일치 3/)
-  assert.match(profileSection(text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 1/)
+  assert.match(profileSection(text), /p1-[a-f0-9]{12} · b1-[a-f0-9]{12} · 차단 0 · 미판정 1/)
   assert.doesNotMatch(readFileSync(file, "latin1") + text, /private/)
 })
 
@@ -1102,7 +1291,7 @@ test("each recorded correction excludes first pass only; blocked and unlabeled a
     },
   })
   assert.match(text, /최초 담당 기준 10건/)
-  assert.match(profileSection(text), /p1-[a-f0-9]{12} · 차단 1 · 미판정 1\n  첫 시도 성공 12\.5% \(1\/8\) · 최종 성공 87\.5% \(7\/8\)$/)
+  assert.match(profileSection(text), /p1-[a-f0-9]{12} · b1-[a-f0-9]{12} · 차단 1 · 미판정 1\n  첫 시도 성공 12\.5% \(1\/8\) · 최종 성공 87\.5% \(7\/8\) · 재작업 11\.1% \(1\/9\)/)
 })
 
 test("pre-profile owners stay unknown after upgrade; known profiles are scoped and cascade with their tree", async () => {
@@ -1117,11 +1306,11 @@ test("pre-profile owners stay unknown after upgrade; known profiles are scoped a
   assert.match(upgraded, /원인 미기록 1/)
   assert.equal(profileSection(upgraded), profileSection(text))
   const resumed = await fixture([...step(task, "worker", 3, 0.5), ...step(task, "worker", 0, 0)], { agent })
-  assert.match(profileSection(resumed.text), /unknown · 차단 0 · 미판정 0\n  첫 시도 성공 100\.0% \(1\/1\) · 최종 성공 100\.0% \(1\/1\)$/)
+  assert.match(profileSection(resumed.text), /unknown · b1-[a-f0-9]{12} · 차단 0 · 미판정 0\n  첫 시도 성공 100\.0% \(1\/1\) · 최종 성공 100\.0% \(1\/1\) · 재작업 0\.0%/)
   assert.match(resumed.text, /합계 \$0\.75/)
   const scope = { ...location, workspaceID: "other" }
   const other = await fixture(events.map(e => ({ ...e, location: scope })), { scope, agent })
-  assert.match(profileSection(other.text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 1\n  첫 시도 성공 — \(0\/0\) · 최종 성공 — \(0\/0\)/)
+  assert.match(profileSection(other.text), /p1-[a-f0-9]{12} · b1-[a-f0-9]{12} · 차단 0 · 미판정 1\n  첫 시도 성공 — \(0\/0\) · 최종 성공 — \(0\/0\)/)
   await fixture([session("ses_new", lead), ...step("ses_new", "worker", 10, 0)], { agent })
   const roots = Array.from({ length: 128 }, (_, i) => session(`root-${i}`, undefined, 100 + i))
   await fixture(roots.slice(0, 127))
@@ -1147,8 +1336,8 @@ test("failed profile reads never use stale data or leak diagnostics, and later e
     ...step("ses_missing", "worker", 5, 0.3), ...step("ses_other", "worker", 7, 0.4),
   ], { agent })
   assert.equal(reads, 3)
-  assert.match(profileSection(text), /unknown · 차단 0 · 미판정 1/)
-  assert.match(profileSection(text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 2/)
+  assert.match(profileSection(text), /unknown · b1-[a-f0-9]{12} · 차단 0 · 미판정 1/)
+  assert.match(profileSection(text), /p1-[a-f0-9]{12} · b1-[a-f0-9]{12} · 차단 0 · 미판정 2/)
   assert.match(text, /조회 불가 1/)
   assert.match(text, /합계 \$1 · 토큰 80/)
   assert.doesNotMatch(readFileSync(file, "latin1") + text, /private|수집이 중단/)
@@ -1167,7 +1356,7 @@ test("overlapping subscribers cannot fill or replace a claimed profile during lo
   const first = await initial
   assert.equal(reads, 0)
   assert.match(profileSection(second.text), /unknown/)
-  assert.match(profileSection(first.text), /p1-[a-f0-9]{12} · 차단 0 · 미판정 1/)
+  assert.match(profileSection(first.text), /p1-[a-f0-9]{12} · b1-[a-f0-9]{12} · 차단 0 · 미판정 1/)
   assert.equal((await fixture([start], { agent: competing })).text, first.text)
   assert.equal(reads, 0)
 })
@@ -1186,11 +1375,11 @@ test("each TUI profile page keeps the caveat, ID and rates together", async () =
     } } },
   })
   await command.run()
-  assert.deepEqual(pages.map(page => page.message.split("\n").length), [12, 2])
+  assert.deepEqual(pages.map(page => page.message.split("\n").length), [12, 9])
   for (const page of pages) {
-    assert.match(page.title, /누락.*과대평가/)
-    assert.match(page.message, /^p1-[a-f0-9]{12} .*미판정 1\n  첫 시도 성공/)
-    assert.match(page.message, /최종 성공 — \(0\/0\)$/)
+    assert.match(page.title, /인과 아님.*누락.*과대평가/)
+    assert.match(page.message, /^p1-[a-f0-9]{12} · b1-[a-f0-9]{12} .*미판정 1\n  첫 시도 성공/)
+    assert.match(page.message, /최종 성공 — \(0\/0\) · 재작업 — \(0\/0\)\n  작업당 평균 .* \(0건\)$/)
   }
 })
 

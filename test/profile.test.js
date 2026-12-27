@@ -1,11 +1,35 @@
 import assert from "node:assert/strict"
 import { createHash } from "node:crypto"
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
 import { test } from "node:test"
 import { pathToFileURL } from "node:url"
-import { agents, build } from "./fixture.mjs"
+import { agents, build, clone } from "./fixture.mjs"
 
 const { currentProfile, fingerprint } = await import(pathToFileURL(join(build, "profile.js")))
+
+test("P1a: build identity snapshots every server module once, independent of checkout and TUI", async t => {
+  const a = clone(), b = clone()
+  t.after(a.cleanup)
+  t.after(b.cleanup)
+  const dir = join(a.root, "dist")
+  const read = async (root, tag = "") => (await import(`${pathToFileURL(join(root, "dist/profile.js"))}?${tag}`)).buildID
+  const id = await read(a.root)
+  assert.match(id, /^b1-[a-f0-9]{12}$/)
+  mkdirSync(join(b.root, ".git"))
+  writeFileSync(join(b.root, ".git/HEAD"), "ref: refs/heads/other")
+  writeFileSync(join(b.root, "dirty"), "untracked")
+  assert.equal(await read(b.root), id)
+  for (const name of readdirSync(dir)) {
+    const path = join(dir, name), bytes = readFileSync(path)
+    writeFileSync(path, Buffer.concat([bytes, Buffer.from("\n")]))
+    assert.equal(await read(a.root), id)
+    assert.equal(await read(a.root, name) === id, name === "tui.js", name)
+    writeFileSync(path, bytes)
+  }
+  mkdirSync(join(dir, "unreadable.js"))
+  assert.equal(await read(a.root, "failure"), "unavailable")
+})
 
 test("p1 fixes role and field order, not permission precedence; request and unrelated agents are excluded", () => {
   const data = agents()

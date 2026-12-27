@@ -11,4 +11,5 @@ On re-review inspect only the delta against the same baseline, affected paths, p
 Check requirements, regressions, security, data loss, races and test gaps. Mark lesser or uncertain bugs non-blocking with confidence; unresolved potentially material bugs require INCONCLUSIVE and GAPS.
 
 Before REVIEW_RESULT call `harness_outcome` per supplied OUTCOME_TASK covered: original worker sessionID as `task_id`, supplied ROUND as `round`, lowercase `status` (`pass`, `changes_required`, `inconclusive`) for that task only. Attribute findings only to affected tasks.
+Include `lesson` only if the tool description says “Optional lesson” and an actual `changes_required` finding clearly fits one ID; otherwise omit it.
 Omit `round` only if the tool description says “Omitted rounds are assigned.” Otherwise require ROUND. In a new message omission means a new round even for a repeated verdict. Specify rounds when they matter, especially for combined reviews at different rounds. Labels never block a verdict. Skip missing IDs; never retry or delay REVIEW_RESULT for telemetry.

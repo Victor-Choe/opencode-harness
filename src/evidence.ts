@@ -6,6 +6,7 @@ import type { ToolHooks } from "@opencode/plugin/promise/tool"
 import { permit } from "./git.js"
 import { fingerprint } from "./git-tools.js"
 import { append, remember } from "./guard.js"
+import { lessonHints } from "./lessons.js"
 import { validID } from "./outcomes.js"
 import { validation } from "./runtime.js"
 
@@ -41,6 +42,17 @@ function sources(text: string, self: string) {
 
 // Resolve only the checkout actually targeted by this call. Never keep a path
 // for later inspection on behalf of a different agent.
+function editPaths(event: Before | After) {
+  const input = (event.input ?? {}) as Record<string, unknown>
+  if (event.tool === "patch" || event.tool === "apply_patch") {
+    const patch = typeof event.input === "string" ? event.input : input.patchText ?? input.patch
+    return typeof patch === "string"
+      ? [...patch.matchAll(/^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$/gm)].map(m => m[1]!) : []
+  }
+  const file = input.path ?? input.filePath
+  return typeof file === "string" ? [file] : []
+}
+
 function target(event: Before | After, directory: string) {
   const input = (event.input ?? {}) as Record<string, unknown>
   if (event.tool === "shell") return input.workdir === undefined ? directory : input.workdir
@@ -49,9 +61,8 @@ function target(event: Before | After, directory: string) {
     return input.repo ?? (Array.isArray(repos) && repos.length === 1 ? repos[0] : undefined)
   }
   if (event.tool === "patch" || event.tool === "apply_patch") {
-    const patch = typeof event.input === "string" ? event.input : input.patchText ?? input.patch
-    const paths = typeof patch === "string" ? [...patch.matchAll(/^\*\*\* (?:Add File|Delete File|Update File|Move to): (.+)$/gm)] : []
-    return paths.length === 1 ? paths[0]![1] : undefined
+    const paths = editPaths(event)
+    return paths.length === 1 ? paths[0] : undefined
   }
   return input.path ?? input.filePath
 }
@@ -75,7 +86,8 @@ function checkout(root: string, directory: string, event: Before | After) {
   }
 }
 
-export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSignal) {
+export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSignal, lookup: Parameters<typeof lessonHints>[0]) {
+  const hints = lessonHints(lookup)
   root = resolve(root)
   const key = randomBytes(32)
   const digest = (...parts: unknown[]) => createHmac("sha256", key).update(JSON.stringify(parts)).digest("hex")
@@ -247,6 +259,10 @@ export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSig
         notes.push(notice)
       }
     }
+    const edited = edit && !meta?.aborted && !meta?.interrupted && !meta?.killed && !meta?.signal
+      && (meta?.status === undefined || meta.status === "completed") && (meta?.exit === undefined || meta.exit === 0)
+    if (!meta?.timeout && (edited || kind === "test" && exit === 0))
+      notes.push(...hints(e.agent, e.sessionID, edit ? editPaths(e) : [], shell))
     if (notes.length) append(e, notes.join("\n"))
   }
   return { before, after, prompt }
