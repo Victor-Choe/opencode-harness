@@ -159,7 +159,7 @@ function failureReasons(tasks: { final: string | null; reason: string | null }[]
   return lines
 }
 
-function qualityReport(tasks: Task[], promoted: Set<string>) {
+function qualityReport(tasks: Task[], promoted: Set<string>, workers: Tracking["workers"], lessons: string[]) {
   const first = tasks.filter(task => !task.previous)
   if (!first.length) return []
   const metrics = (items: Task[]) => {
@@ -177,7 +177,7 @@ function qualityReport(tasks: Task[], promoted: Set<string>) {
       blocked: labeled.length - success - failed, unknown: items.length - labeled.length,
     }
   }
-  const quality = (name: string, m: ReturnType<typeof metrics>) =>
+  const quality = (name: string, m: ReturnType<typeof metrics>, _items: Task[]) =>
     `${name} · 수집 ${m.coverage} · 성공 ${m.success} · 재작업 ${m.rework} · 반려 ${m.rejection}`
   const groups = (title: string, key: (t: Task) => string, format = quality) => {
     const grouped = new Map<string, Task[]>()
@@ -186,7 +186,13 @@ function qualityReport(tasks: Task[], promoted: Set<string>) {
       if (!grouped.has(id)) grouped.set(id, [])
       grouped.get(id)!.push(task)
     }
-    return [title, ...Array.from(grouped, ([name, items]) => format(name, metrics(items)))].join("\n")
+    return [title, ...Array.from(grouped, ([name, items]) => format(name, metrics(items), items))].join("\n")
+  }
+  const observed = new Map(workers.map(w => [w.task, w]))
+  const profile = (t: Task) => {
+    const id = typeof t.profile === "string" && /^p1-[a-f0-9]{12}$/.test(t.profile) ? t.profile : "unknown"
+    const build = t.build === null ? "legacy" : /^b1-[a-f0-9]{12}$/.test(t.build) ? t.build : "unavailable"
+    return `${id} · ${build}`
   }
   const m = metrics(first)
   const missing = first.filter(t => typeof t.profile !== "string" || !/^p1-[a-f0-9]{12}$/.test(t.profile))
@@ -201,13 +207,21 @@ function qualityReport(tasks: Task[], promoted: Set<string>) {
       `리뷰 반려율 ${m.rejection} · 판정 보류 ${sum(first.map(t => t.inconclusive))}`,
       `QA 통과 ${sum(first.map(t => t.verified))} · 실패 ${sum(first.map(t => t.failed))} · 미검증 ${sum(first.map(t => t.unverified))}`,
       `프로필 식별 ${rate(first.length - missing.length, first.length)}`,
+      ...(lessons.length ? [`검증된 교훈 · ${lessons.join(" · ")}`] : []),
       ...(missing.length ? [`미상: 모델 불일치 ${reason("mismatch")} · 조회 불가 ${reason("unavailable")} · 시간 초과 ${reason("timeout")} · 설정 불완전 ${reason("incomplete")} · 원인 미기록 ${other}`] : []),
     ].join("\n"),
     groups("품질 · 에이전트별", t => t.label.split(" ")[0]!),
     groups("품질 · 모델별", t => `${t.label.split(" ")[1]}${t.variant ? `#${t.variant}` : ""}`),
-    groups("품질 · 프로필별 · 기록된 라벨·승급 기준 (누락 시 첫 시도 성공률 과대평가 가능)",
-      t => typeof t.profile === "string" && /^p1-[a-f0-9]{12}$/.test(t.profile) ? t.profile : "unknown",
-      (name, m) => `${name} · 차단 ${m.blocked} · 미판정 ${m.unknown}\n  첫 시도 성공 ${m.firstPass} · 최종 성공 ${m.success}`),
+    groups("품질 · 프로필별 · 관측값(인과 아님) · 기록 누락 시 첫 시도 성공률 과대평가 가능", profile,
+      (name, m, items) => {
+        const complete = items.flatMap(t => {
+          const w = observed.get(t.session)
+          return t.final && w?.totalTokens != null ? [w] : []
+        })
+        const mean = (total: number) => complete.length ? Math.round(total / complete.length) : "—"
+        return `${name} · 차단 ${m.blocked} · 미판정 ${m.unknown}\n  첫 시도 성공 ${m.firstPass} · 최종 성공 ${m.success} · 재작업 ${m.rework}`
+          + `\n  작업당 평균 · 단계 합 ${mean(sum(complete.map(w => w.ms)))}ms · 토큰 ${mean(sum(complete.map(w => w.totalTokens!)))} (${complete.length}건)`
+      }),
   ]
 }
 
@@ -258,7 +272,7 @@ function trackingReport({ solo, workers, compactions }: Tracking) {
   return sections
 }
 
-export function report(rows: Sample[], usage: UsageGroup[] = [], tasks: Task[] = [], tracking?: Tracking) {
+export function report(rows: Sample[], usage: UsageGroup[] = [], tasks: Task[] = [], tracking?: Tracking, lessons: string[] = []) {
   const executions = rows.filter(row => row.kind === "execution")
   const recent = [
     `최근 기록 ${rows.length}건 · 작업 성공 여부와 무관`,
@@ -270,5 +284,5 @@ export function report(rows: Sample[], usage: UsageGroup[] = [], tasks: Task[] =
   ].join("\n")
   const promoted = new Set(usage.filter(row => row.promotion).map(row => row.session))
   for (const task of tasks) if (task.previous) promoted.add(task.previous)
-  return [...qualityReport(tasks, promoted), ...(tracking ? trackingReport(tracking) : []), ...usageReport(usage, promoted), recent].join("\n\n")
+  return [...qualityReport(tasks, promoted, tracking?.workers ?? [], lessons), ...(tracking ? trackingReport(tracking) : []), ...usageReport(usage, promoted), recent].join("\n\n")
 }

@@ -23,13 +23,13 @@ export default Plugin.define({
   id: Stats.id,
   async setup(ctx) {
     const { project, directory, workspaceID } = ctx.location
-    const records = history(hash(project.id, project.canonical, directory, workspaceID))
+    let degraded = false
+    const records = history(hash(project.id, project.canonical, directory, workspaceID), () => { degraded = true })
     const controller = new AbortController()
     const collect = collector()
     const context = contextWindow()
     const progress = incrementalContext(workspace, directory)
-    const work = workingContext(ctx, workspace, controller.signal)
-    let degraded = false
+    const work = workingContext(ctx, workspace, controller.signal, { workspace, directory, lookup: records.available })
     let stopped = false
 
     const guard = failureGuard()
@@ -80,7 +80,7 @@ export default Plugin.define({
 
     await ctx.tool.transform(editor => editor.add({
       name: "harness_outcome",
-      description: "Label the original worker sessionID. Lead or Solo: success/failed/blocked. Optional reason for failed/blocked only. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. Omitted rounds are assigned. Never retry a skipped label.",
+      description: "Label the original worker sessionID. Lead or Solo: success/failed/blocked. Optional reason for failed/blocked only. Assigning parent: rework or escalated (new session only). Reviewer: pass/changes_required/inconclusive. Optional lesson for changes_required only. Omitted rounds are assigned. Never retry a skipped label.",
       options: { codemode: false, permission: "harness_outcome" },
       input: outcomeInput,
       async execute(input, context) {
@@ -138,7 +138,7 @@ export default Plugin.define({
         const warning = stopped ? "수집이 중단되었습니다.\n"
           : degraded ? "수집 중 일부 기록이 누락되었을 수 있습니다.\n" : ""
         try {
-          return warning + report(records.read(), records.usage(), records.tasks(), records.tracking())
+          return warning + report(records.read(), records.usage(), records.tasks(), records.tracking(), records.lessons())
             + live.report() + progress.report()
         } catch {
           return warning + "저장된 통계를 읽지 못했습니다."

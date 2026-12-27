@@ -59,6 +59,8 @@ try {
       assert.deepEqual([...tools.keys()].sort(), ["harness_changes", "harness_checkpoint", "harness_diff", "harness_outcome",
         "harness_repos", "harness_solo", "harness_status", "harness_worktree"])
       const outcome = tools.get("harness_outcome")
+      assert.match(outcome.description, /Optional lesson/)
+      assert.deepEqual(outcome.input.properties.lesson.enum, ["tests", "migration", "contract", "dependency"])
       if (initial) {
         const context = { sessionID: "fixture", agent: "lead", id: "test", messageID: "msg" }
         for (const id of ["first", "second"]) {
@@ -74,6 +76,7 @@ try {
       }
       assert.match(await summary({}), initial ? /worker → hard 0건/ : /worker → hard 1건/)
       assert.match(await summary({}), /라벨 수집률 100\.0% \(1\/1\) · 미판정 0 · 차단 1/)
+      assert.match(await summary({}), /unknown · b1-[a-f0-9]{12} · 차단 1/)
       tui.setup({
         location,
         client: { rpc: () => ({ summary }) },

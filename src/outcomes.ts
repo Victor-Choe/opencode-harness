@@ -1,4 +1,6 @@
 import type { DatabaseSync } from "node:sqlite"
+import { lessonIDs, review, validLesson } from "./lessons.js"
+import { buildID } from "./profile.js"
 import { hash, promotion, validLabel, validVariant, type Observation } from "./metrics.js"
 
 const allowed = new Map([
@@ -27,6 +29,7 @@ export const outcomeInput = {
     task_id: { type: "string", pattern: sessionPattern.source, description: "Original worker sessionID, not a human TASK number." },
     status: { type: "string", enum: [...new Set(["lead", "orchestrator", "reviewer"].flatMap(role => allowed.get(role)!))] },
     reason: reasonInput,
+    lesson: { type: "string", enum: lessonIDs, description: "Reviewer changes_required finding only." },
     round: { type: "integer", minimum: 1, maximum: 999, description: "Review/rework round, starting at 1." },
     next_session_id: { type: "string", pattern: sessionPattern.source, description: "New worker sessionID for escalated only." },
   },
@@ -37,7 +40,8 @@ export const outcomeInput = {
 // Never trust a caller-supplied identity, model, metric, message or timestamp.
 export function parseOutcome(input: unknown, role: string, sessionID: string, messageID: string) {
   if (!input || typeof input !== "object" || Object.keys(input).some(k => !Object.hasOwn(outcomeInput.properties, k))) return
-  const { task_id, status, reason, round, next_session_id } = input as Record<string, unknown>
+  const { task_id, status, reason, round, next_session_id, lesson } = input as Record<string, unknown>
+  if (lesson !== undefined && (role !== "reviewer" || status !== "changes_required" || !validLesson(lesson))) return
   if (!validID(task_id) || typeof status !== "string" || !allowed.get(role)?.includes(status)
     || (round !== undefined && (typeof round !== "number" || !Number.isInteger(round) || round < 1 || round > 999))) return
   if (status === "escalated" ? !validID(next_session_id) : next_session_id !== undefined) return
@@ -47,7 +51,7 @@ export function parseOutcome(input: unknown, role: string, sessionID: string, me
   const single = kind === "lead" || kind === "escalated"
   if (single && round !== undefined && round !== 1) return
   return {
-    task: hash(task_id), actor: hash(sessionID), role, status, reason, kind, round: single ? 1 : round,
+    task: hash(task_id), actor: hash(sessionID), role, status, reason, lesson, kind, round: single ? 1 : round,
     // Calls in one assistant step share messageID; a resumed check gets a fresh one.
     run: !single && typeof messageID === "string" && messageID ? hash(sessionID, messageID) : undefined,
     next: validID(next_session_id) ? hash(next_session_id) : undefined,
@@ -83,6 +87,11 @@ export const outcomeSchema = `
     PRIMARY KEY(scope, session),
     FOREIGN KEY(scope, session) REFERENCES task_owners(scope, session) ON DELETE CASCADE
   ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS task_builds (
+    scope TEXT NOT NULL, session TEXT NOT NULL, build TEXT NOT NULL,
+    PRIMARY KEY(scope,session),
+    FOREIGN KEY(scope,session) REFERENCES task_owners(scope,session) ON DELETE CASCADE
+  ) WITHOUT ROWID;
   CREATE TABLE IF NOT EXISTS pending_escalations (
     scope TEXT NOT NULL, task TEXT NOT NULL, target TEXT NOT NULL, actor TEXT NOT NULL,
     PRIMARY KEY(scope, task), UNIQUE(scope, target),
@@ -101,14 +110,14 @@ type Owner = {
   previous: string | null; label: string; last_agent: string; started: number
 }
 export type Task = {
-  session: string; previous: string | null; label: string; variant: string; profile: string | null
+  session: string; previous: string | null; label: string; variant: string; profile: string | null; build: string | null
   final: string | null; reason: string | null; reworks: number; reviews: number; rejected: number; inconclusive: number
   verified: number; failed: number; unverified: number
 }
 
 type Promote = (scope: string, session: string, to: NonNullable<ReturnType<typeof promotion>>, at?: number) => void
 
-export function outcomeHistory(db: DatabaseSync, promote: Promote) {
+export function outcomeHistory(db: DatabaseSync, promote: Promote, degraded: () => void) {
   const observe = db.prepare(`
     INSERT INTO task_owners(scope,session,label,variant,started,latest,last_agent) VALUES (?,?,?,?,?,?,?)
     ON CONFLICT(scope,session) DO UPDATE SET
@@ -162,7 +171,7 @@ export function outcomeHistory(db: DatabaseSync, promote: Promote) {
   const allocate = db.prepare("SELECT coalesce(max(round),0)+1 AS n FROM task_marks WHERE scope=? AND task=? AND kind=?")
   const remember = db.prepare("INSERT OR IGNORE INTO task_runs(scope,task,kind,run,round) VALUES (?,?,?,?,?)")
   const list = db.prepare(`
-    SELECT o.session, o.previous, o.label, o.variant, p.profile, f.reason,
+    SELECT o.session, o.previous, o.label, o.variant, p.profile, b.build, f.reason,
       max(CASE WHEN m.kind='lead' THEN m.status END) AS final,
       count(*) FILTER (WHERE m.kind='rework') AS reworks,
       count(*) FILTER (WHERE m.status IN ('pass','changes_required')) AS reviews,
@@ -173,6 +182,7 @@ export function outcomeHistory(db: DatabaseSync, promote: Promote) {
       count(*) FILTER (WHERE m.status='unverified') AS unverified
     FROM task_owners o LEFT JOIN task_marks m ON o.scope=m.scope AND o.session=m.task
     LEFT JOIN task_profiles p ON o.scope=p.scope AND o.session=p.session
+    LEFT JOIN task_builds b ON o.scope=b.scope AND o.session=b.session
     LEFT JOIN failure_causes f ON o.scope=f.scope AND o.session=f.session AND f.run=''
     WHERE o.scope=? GROUP BY o.session
   `)
@@ -222,6 +232,9 @@ export function outcomeHistory(db: DatabaseSync, promote: Promote) {
       const first = !owner.get(scope, row.session)
       observe.run(scope, row.session, row.label, row.variant, at, at, row.label.split(" ")[0]!)
       if (first) {
+        try {
+          db.prepare("INSERT INTO task_builds(scope,session,build) VALUES (?,?,?)").run(scope, row.session, buildID)
+        } catch { degraded() }
         // Consume even an invalid reservation, atomically with the first owner.
         const [held] = take.all(scope, row.session) as { task: string; actor: string }[]
         if (held) escalate(scope, held.task, held.actor, row.session, at)
@@ -255,6 +268,9 @@ export function outcomeHistory(db: DatabaseSync, promote: Promote) {
       if (added && kind === "rework") correction.run(scope, task, round, Date.now())
       if (added && mark.reason) cause.run(scope, task, mark.reason)
       if (added && run) remember.run(scope, task, kind, run, round)
+      if (added && kind === "reviewer") {
+        try { review(db, scope, task, round, status, mark.lesson) } catch { degraded() }
+      }
       if (!added && existing.get(scope, task, kind, round)?.status !== status) return "round already labeled"
     },
     read(scope: string) {

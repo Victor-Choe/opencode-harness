@@ -44,6 +44,80 @@ function prompt(guard) {
   }))
 }
 
+const risk = "RISK: Reproduce the narrowest failing case before repeating the costly command, then run the full required check."
+
+function timed(t) {
+  let now = 0
+  t.mock.method(Date, "now", () => now)
+  return (finish, result, ms = 60_000) => {
+    now += ms
+    const event = finish(result)
+    const content = event.status === "error" ? event.error.message : event.result.content
+    const lines = typeof content === "string" ? content.split("\n") : content.map(part => part.text)
+    return lines.filter(line => /GUARD:|RISK:/.test(line))
+  }
+}
+
+test("the first failed shell at 60 seconds gets exactly one risk hint", t => {
+  const finish = timed(t)
+  const guard = failureGuard()
+  assert.deepEqual(finish(start(guard), shell(2, "fast"), 59_999), [])
+  assert.deepEqual(finish(start(guard), shell(), 60_000), [risk])
+  assert.deepEqual(finish(start(failureGuard()), error("failed"), 60_001), [risk])
+})
+
+test("only direct failed shells with an observed start qualify", t => {
+  const finish = timed(t)
+  const guard = failureGuard()
+  const done = start(guard)
+  assert.deepEqual(finish(done, shell(0)), [])
+  assert.deepEqual(finish(done, shell()), []) // No remaining start for this call ID.
+  assert.deepEqual(finish(start(guard, { tool: "read" }), error("missing")), [])
+  assert.deepEqual(finish(start(guard, { codemode: true }), shell()), [])
+  assert.deepEqual(finish(start(guard), shell(2, "direct")), [risk])
+})
+
+test("excluded slow outcomes get no risk hint", t => {
+  const finish = timed(t)
+  for (const result of [
+    shell(2, "cancel", { interrupted: true }), shell(2, "late", { timeout: true }),
+    shell(2, "background", { status: "running" }),
+    error("denied", { error: { _tag: "Permission.BlockedError" } }),
+    error("limit", { error: { type: "provider.rate-limit" } }),
+  ]) {
+    assert.deepEqual(finish(start(failureGuard()), result), [])
+  }
+  const guard = failureGuard()
+  const comparison = { input: { command: "diff a b" } }
+  assert.deepEqual(finish(start(guard, comparison), shell(1, "different")), [])
+})
+
+test("risk is once per session across commands and successes, until prompt or agent change", t => {
+  const finish = timed(t)
+  for (const agent of ["lead", "worker"]) {
+    const guard = failureGuard()
+    assert.deepEqual(finish(start(guard, { agent })), [risk])
+    assert.deepEqual(finish(start(guard, { agent }), shell(2, "changed")), [])
+    assert.deepEqual(finish(start(guard, { agent }), shell(0)), [])
+    assert.deepEqual(finish(start(guard, { agent, input: { command: "other" } })), [])
+    assert.deepEqual(finish(start(guard, { agent, sessionID: "ses_b" })), [risk])
+    prompt(guard)
+    assert.deepEqual(finish(start(guard, { agent })), [risk])
+    assert.deepEqual(finish(start(guard, { agent: "solo" })), [risk])
+  }
+})
+
+test("direct and held GUARD notices take precedence without consuming the slow hint", t => {
+  const finish = timed(t)
+  for (const held of [false, true]) {
+    const guard = failureGuard()
+    assert.deepEqual(finish(start(guard), shell(), 1), [])
+    if (held) for (let i = 0; i < 2; i++) run(guard, { codemode: true, input: { command: "other" } })
+    assert.deepEqual(finish(start(guard), held ? shell(2, "changed") : shell()), [held ? `Code Mode: ${warn}` : warn])
+    assert.deepEqual(finish(start(guard), shell(2, "third")), [risk])
+  }
+})
+
 test("exact thresholds: only the highest alert, including every third total after five", () => {
   const guard = failureGuard()
   assert.deepEqual(Array.from({ length: 11 }, () => run(guard)),

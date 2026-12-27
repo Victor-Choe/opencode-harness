@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url"
 import type { DatabaseSync } from "node:sqlite"
 import { hash, isWorker, type Observation, type Sample } from "./metrics.js"
 import { isSample } from "./report.js"
+import { available, lessonCounts, lessonSchema, type Lesson } from "./lessons.js"
 import { usageHistory, usageSchema } from "./usage.js"
 import { outcomeHistory, outcomeSchema, type Outcome } from "./outcomes.js"
 import { trackingHistory, trackingSchema, type SoloMark } from "./tracking.js"
@@ -77,10 +78,11 @@ export const schema = `
   END;
   ${usageSchema}
   ${outcomeSchema}
+  ${lessonSchema}
   ${trackingSchema}
 `
 
-function connect() {
+function connect(degraded: () => void) {
   const path = filename()
   // Only the shared synchronous API is used. The CLI host runs Bun; the Node
   // SDK and tests have a different built-in SQLite driver.
@@ -113,7 +115,7 @@ function connect() {
     const outcomes = outcomeHistory(db, (scope, session, to, at) => {
       // Replayed owner events must not make an old tree look active today.
       usage.append(scope, at ?? Date.now(), hash("handoff", session), { kind: "promotion", session, to })
-    })
+    }, degraded)
     return { db, put, select, usage, outcomes, tracking: trackingHistory(db) }
   } catch (error) {
     db.close()
@@ -121,7 +123,7 @@ function connect() {
   }
 }
 
-export function history(scope: string) {
+export function history(scope: string, degraded = () => {}) {
   let connection: ReturnType<typeof connect> | undefined
   function close() {
     const current = connection
@@ -130,7 +132,7 @@ export function history(scope: string) {
   }
   function use<T>(fn: (handle: ReturnType<typeof connect>) => T) {
     try {
-      return fn(connection ??= connect())
+      return fn(connection ??= connect(degraded))
     } catch (error) {
       close()
       throw error
@@ -168,6 +170,12 @@ export function history(scope: string) {
       })
     },
     tasks: () => use(({ outcomes }) => outcomes.read(scope)),
+    lessons() {
+      try { return use(({ db }) => lessonCounts(db, scope)) } catch { degraded(); return [] }
+    },
+    available(session: string, id: Lesson) {
+      try { return use(({ db }) => available(db, scope, session, id)) } catch { degraded(); return false }
+    },
     solo: (mark: SoloMark) => use(({ db, tracking }) => {
       db.exec("BEGIN IMMEDIATE")
       const saved = tracking.record(scope, mark)

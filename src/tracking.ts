@@ -67,7 +67,7 @@ export type SoloTask = {
 }
 export type WorkerTime = {
   task: string; span: number; ms: number; steps: number; timed: number
-  reworks: number; tokens: number | null
+  reworks: number; tokens: number | null; totalTokens: number | null
 }
 export type Tracking = { solo: SoloTask[]; workers: WorkerTime[]
   compactions?: { count: number; paired: number; prior: number | null; subsequent: number | null } }
@@ -112,10 +112,10 @@ export function trackingHistory(db: DatabaseSync) {
   // Resolve the original owner on read so a late escalation link includes its
   // successor. Only count steps STARTED after the first recorded correction.
   const workers = db.prepare(`
-    WITH RECURSIVE chain(scope,task,session,started) AS (
-      SELECT scope,session,session,started FROM task_owners WHERE scope=? AND previous IS NULL
+    WITH RECURSIVE chain(scope,task,session,started,earliest,latest) AS (
+      SELECT scope,session,session,started,started,latest FROM task_owners WHERE scope=? AND previous IS NULL
       UNION ALL
-      SELECT c.scope,c.task,o.session,c.started FROM chain c JOIN task_owners o
+      SELECT c.scope,c.task,o.session,c.started,o.started,o.latest FROM chain c JOIN task_owners o
         ON o.scope=c.scope AND o.previous=c.session
     ), corrections AS (
       SELECT m.scope,m.task,count(*) AS reworks,count(t.created) AS dated,min(t.created) AS first
@@ -123,14 +123,21 @@ export function trackingHistory(db: DatabaseSync) {
       WHERE m.scope=? AND m.kind='rework' GROUP BY m.task
     )
     SELECT c.task,max(t.ended)-c.started AS span,total(t.ended-t.started) AS ms,
-      count(*) AS steps,count(t.started) AS timed,coalesce(r.reworks,0) AS reworks,
-      CASE WHEN r.reworks=r.dated AND count(t.started)=count(*)
+      count(e.event) AS steps,count(t.started) AS timed,coalesce(r.reworks,0) AS reworks,
+      CASE WHEN count(t.started)=count(*) AND count(e.input+e.output+e.reasoning+e.cache_read+e.cache_write)=count(*)
+        AND count(DISTINCT CASE WHEN c.earliest BETWEEN t.started AND t.ended THEN c.session END)=count(DISTINCT c.session)
+        AND count(DISTINCT CASE WHEN c.latest BETWEEN t.started AND t.ended THEN c.session END)=count(DISTINCT c.session)
+        AND NOT EXISTS (SELECT 1 FROM pending_escalations p WHERE p.scope=c.scope AND p.task=c.task)
+        THEN total(e.input+e.output+e.reasoning+e.cache_read+e.cache_write)
+      END AS totalTokens,
+      CASE WHEN r.reworks=r.dated AND count(t.started)=count(e.event)
         AND count(*) FILTER (WHERE t.started>=r.first AND e.input IS NULL)=0
         THEN sum(e.input+e.output+e.reasoning+e.cache_read+e.cache_write) FILTER (WHERE t.started>=r.first)
       END AS tokens
-    FROM chain c JOIN usage_events e USING(scope,session) LEFT JOIN step_times t USING(scope,event)
+    FROM chain c LEFT JOIN usage_events e ON e.scope=c.scope AND e.session=c.session AND e.promotion=''
+    LEFT JOIN step_times t ON t.scope=e.scope AND t.event=e.event
     LEFT JOIN corrections r ON r.scope=c.scope AND r.task=c.task
-    WHERE e.promotion='' GROUP BY c.task HAVING count(t.started)>0 ORDER BY max(t.ended) DESC
+    GROUP BY c.task HAVING count(t.started)>0 ORDER BY max(t.ended) DESC
   `)
   return {
     compact(scope: string, event: string, session: string) {

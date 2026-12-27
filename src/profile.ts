@@ -1,8 +1,24 @@
 import { createHash } from "node:crypto"
+import { readdirSync, readFileSync } from "node:fs"
+import { join } from "node:path"
 import type { AgentInfo, SessionStepStarted } from "@opencode/client"
 import type { Plugin } from "@opencode/plugin"
 
 const roles = ["lead", "solo", "orchestrator", "scout", "qa", "reviewer", "worker-lite", "worker", "worker-hard"]
+
+// Snapshot the loaded distribution, not the checkout or a later rebuild.
+export const buildID = (() => {
+  try {
+    const digest = createHash("sha256")
+    const files = readdirSync(import.meta.dirname).filter(f => f.endsWith(".js") && f !== "tui.js").sort()
+    if (!files.includes("profile.js")) return "unavailable"
+    for (const file of files) {
+      const bytes = readFileSync(join(import.meta.dirname, file))
+      digest.update(JSON.stringify([file, bytes.length])).update(bytes)
+    }
+    return "b1-" + digest.digest("hex").slice(0, 12)
+  } catch { return "unavailable" }
+})()
 
 function variant(value?: string) {
   // The host compares omission as "default"; p1 has always encoded omission as null.
