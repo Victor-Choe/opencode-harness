@@ -10,6 +10,7 @@ import { report } from "./report.js"
 import { Stats } from "./rpc.js"
 import { outcomeInput, parseOutcome } from "./outcomes.js"
 import { currentProfile } from "./profile.js"
+import { runtime } from "./runtime.js"
 import { checkDelegation } from "./sessions.js"
 import { parseSolo, soloInput } from "./tracking.js"
 import { worktreeTool } from "./worktree.js"
@@ -28,17 +29,30 @@ export default Plugin.define({
     let degraded = false
     let stopped = false
 
-    await ctx.session?.hook?.("context", event => {
-      try { progress.context(event) } catch { degraded = true }
-    })
     const guard = failureGuard()
+    const live = runtime()
     await ctx.tool.hook("execute.before", event => {
       checkNavigation(workspace, event)
       guard.before(event)
       if (event.tool === "subagent") return checkDelegation(ctx, controller.signal, event)
     })
-    await ctx.tool.hook("execute.after", guard.after)
+    await ctx.tool.hook("execute.after", event => {
+      guard.after(event)
+      try { live.after(event) } catch { degraded = true }
+    })
     await ctx.session?.hook?.("prompt", guard.prompt)
+    await ctx.session?.hook?.("context", event => {
+      try { live.context(event) } catch { degraded = true }
+      try { progress.context(event) } catch { degraded = true }
+    })
+    await ctx.session?.hook?.("compaction", event => {
+      try { live.compaction(event) } catch { degraded = true }
+    })
+    await ctx.command?.transform(editor => editor.add({
+      name: "harness-recover",
+      description: "압축 실패 후 로컬 발췌로 재압축합니다. 이전 맥락 일부가 생략됩니다.",
+      execute: ({ sessionID }) => live.recover(sessionID, () => ctx.session.compact({ sessionID })),
+    }))
     const readonly = gitTools(workspace, request => ctx.permission.assert(request), directory, project.directory, controller.signal)
     await ctx.tool.transform(editor => {
       editor.add(checkpointTool(workspace, ctx.permission.assert))
@@ -64,6 +78,7 @@ export default Plugin.define({
         try {
           if (controller.signal.aborted) return skip("unavailable")
           const reason = records.record(mark)
+          if (!reason && mark.kind === "lead") live.finish(mark.task, mark.status)
           return reason ? skip(reason) : { content: "Recorded." }
         } catch {
           degraded = true
@@ -86,6 +101,8 @@ export default Plugin.define({
         })
         try {
           if (controller.signal.aborted || !records.solo(mark)) return { content: "Skipped: missing or stale run." }
+          if (mark.action === "start") live.start(mark.session, mark.run)
+          else live.finish(mark.session, mark.action, mark.run)
           return { content: mark.action === "start" ? `Run: ${mark.run}` : "Recorded." }
         } catch {
           degraded = true
@@ -100,10 +117,11 @@ export default Plugin.define({
         // V2.5.1's public RPC location selector only carries a directory.
         const requested = input && typeof input === "object" && "workspaceID" in input ? input.workspaceID : undefined
         if (requested !== workspaceID) return "현재 워크스페이스의 통계를 확인할 수 없습니다."
-        const warning = (stopped ? "수집이 중단되었습니다.\n"
-          : degraded ? "수집 중 일부 기록이 누락되었을 수 있습니다.\n" : "") + progress.report()
+        const warning = stopped ? "수집이 중단되었습니다.\n"
+          : degraded ? "수집 중 일부 기록이 누락되었을 수 있습니다.\n" : ""
         try {
           return warning + report(records.read(), records.usage(), records.tasks(), records.tracking())
+            + live.report() + progress.report()
         } catch {
           return warning + "저장된 통계를 읽지 못했습니다."
         }
@@ -111,10 +129,12 @@ export default Plugin.define({
     })
 
     async function observe() {
-      const events = ctx.event.subscribe({ types, signal: controller.signal })
+      const events = ctx.event.subscribe({ types: [...types, "session.text.ended"] as const, signal: controller.signal })
       for await (const event of events) {
         if (controller.signal.aborted) break
         if (event.location?.directory !== directory || event.location.workspaceID !== workspaceID) continue
+        try { live.observe(event) } catch { degraded = true }
+        if (event.type === "session.text.ended") continue
         try {
           const sample = collect(event)
           const observation = measure(event, sample)

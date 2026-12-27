@@ -87,7 +87,7 @@ export function incrementalContext() {
 
   function report() {
     if (!requests) return ""
-    return `증분 탐색 · 로드 이후 요청별 누적\n적용 요청 ${requests} · 참조 대체 ${references} · 본문 증감 ${-removed}자 · 방향 전환 안내 ${redirects}\n\n`
+    return `\n\n증분 탐색 · 로드 이후 요청별 누적\n적용 요청 ${requests} · 참조 대체 ${references} · 본문 증감 ${-removed}자 · 방향 전환 안내 ${redirects}`
   }
 
   return { context, report }
