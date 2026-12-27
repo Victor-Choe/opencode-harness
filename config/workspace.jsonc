@@ -3,6 +3,10 @@
   "$schema": "https://opencode.ai/config.json",
   "default_agent": "lead",
   "commands": {
+    "harness-probe": {
+      "description": "Check system prompt delivery with one model reply. View the result in /harness-stats.",
+      "template": "HARNESS_DELIVERY_PROBE_V1",
+    },
     "harness-resume": {
       "agent": "lead",
       "description": "List open checkpoints or inspect a plan before resuming.",

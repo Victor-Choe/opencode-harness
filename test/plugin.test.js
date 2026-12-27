@@ -54,6 +54,7 @@ function event(type, created, data = {}) {
 const session = (sessionID, parentID, at = 0) => event("created", at, { sessionID, parentID })
 const switchAgent = (sessionID, previous, agent, at) => event("agent.selected", at, { sessionID, previous, agent })
 const shortID = id => createHash("sha256").update(JSON.stringify([id])).digest("hex").slice(0, 10)
+const persisted = text => text.split("\n\n실행 진단 ·")[0]
 
 function step(sessionID, agent, at, cost, variant = "medium", outcome = "ended") {
   const msg = { sessionID, assistantMessageID: `private-${at}` }
@@ -68,6 +69,7 @@ function step(sessionID, agent, at, cost, variant = "medium", outcome = "ended")
 async function fixture(events, { scope = location, stream = "open", check, record, agent, permission, host } = {}) {
   const consumed = Promise.withResolvers()
   const { tools, hooks, tool, session } = registry()
+  const commands = new Map()
   let summary, signal, subscribed
   async function mark(agent, sessionID, task_id, status, extra = {}) {
     const outcome = tools.get("harness_outcome")
@@ -78,6 +80,7 @@ async function fixture(events, { scope = location, stream = "open", check, recor
   const cleanup = await server.setup({
     location: scope,
     agent,
+    command: { async transform(fn) { fn({ add(command) { commands.set(command.name, command) } }) } },
     tool, session: { ...session, ...host },
     permission: permission ?? { async assert({ action, agent }) {
       assert.equal(action, "harness_outcome")
@@ -93,7 +96,7 @@ async function fixture(events, { scope = location, stream = "open", check, recor
       subscribed = options.types
       try {
         for (const item of events) {
-          if (typeof item === "function") await item(mark)
+          if (typeof item === "function") await item(mark, hooks, commands)
           else if (subscribed.includes(item.type)) yield item
         }
       } finally {
@@ -108,7 +111,7 @@ async function fixture(events, { scope = location, stream = "open", check, recor
     await setImmediate()
     await record?.(mark)
     const text = await summary({ workspaceID: scope.workspaceID })
-    await check?.(summary, tools, hooks)
+    await check?.(summary, tools, hooks, commands)
     return { text, subscribed }
   } finally {
     await cleanup()
@@ -582,7 +585,7 @@ test("labels require role and lineage, deduplicate rounds and attribute quality 
   assert.match(text, /openai\/gpt-5#low · 수집 100\.0% \(1\/1\) · 성공 100\.0%/)
   assert.match(text, /단계 건너뛰기 lite → hard 1건/)
   assert.doesNotMatch(text, /worker-hard · 수집/)
-  assert.equal((await fixture([])).text, text)
+  assert.equal((await fixture([])).text, persisted(text))
   assert.doesNotMatch(readFileSync(file, "latin1") + text, /private/)
   const other = await fixture([], { scope: { ...location, workspaceID: "other" }, record: async mark => {
     assert.equal(await mark("lead", lead, task, "success"), false)
@@ -741,7 +744,7 @@ test("only explicit new-session promotions merge tasks, including across reload"
   assert.match(text, /lite → worker 1건 · worker → hard 1건/)
   assert.match(text, /승급 세션 단계별 비용·토큰\nworker-lite · \$0 · 토큰 20 .*\nworker · \$0\.2 .*\nworker-hard · \$0\.4 /)
   assert.match(text, /합계 \$0\.7 · 토큰 80/)
-  assert.equal((await fixture([])).text, text)
+  assert.equal((await fixture([])).text, persisted(text))
 })
 
 function profileSection(text) {
@@ -976,7 +979,7 @@ test("pending table upgrades in place; event-time pruning expires both resolved 
     { agent, record: async mark => assert.ok(await mark("lead", lead, "ses_old", "success")) })
   const old = new DatabaseSync(file)
   try { old.exec("DROP TABLE IF EXISTS pending_escalations") } finally { old.close() }
-  assert.equal((await fixture([])).text, original.text)
+  assert.equal((await fixture([])).text, persisted(original.text))
   assert.deepEqual(pending(), [])
   const tasks = ["ses_a", "ses_b"]
   await fixture(tasks.flatMap(id => [session(id, lead), ...step(id, "worker", 5, 0), session(id + "_new", lead)]),
@@ -1308,10 +1311,10 @@ test("eviction omits missing durations and a replay cannot erase a measured samp
   const end = event("step.ended", 300, { assistantMessageID: "msg256", finish: "stop" })
   const { text } = await fixture([...starts, event("step.failed", 290, { assistantMessageID: "msg0" }), end])
   assert.match(text, /단계 2건 · 실패 1\n평균 44ms \(1건\)/)
-  assert.equal((await fixture([end])).text, text)
+  assert.equal((await fixture([end])).text, persisted(text))
 })
 
-test("no payload reads or sensitive values in SQLite, keys or report; restrictive modes", async () => {
+test("only completed text is inspected for blank/echo; no sensitive values in SQLite, keys or report", async () => {
   const secret = "private-api-key"
   const msg = { assistantMessageID: "private-message" }
   const tool = { ...msg, id: "private-tool" }
@@ -1337,7 +1340,112 @@ test("no payload reads or sensitive values in SQLite, keys or report; restrictiv
   assert.doesNotMatch(readFileSync(file, "latin1") + text, /private/)
   assert.equal(statSync(file).mode & 0o777, 0o600)
   assert.equal(statSync(dir).mode & 0o777, 0o700)
-  assert.ok(!subscribed.some(type => /text|reasoning|prompt|input\.delta/.test(type)))
+  assert.deepEqual(subscribed.filter(type => /text|reasoning|prompt|input\.delta/.test(type)), ["session.text.ended"])
+})
+
+test("delivery probe uses a system-only challenge and verifies the same session; ordinary contexts stay unchanged", async () => {
+  const request = { sessionID: "private-session", system: [{ type: "text", text: "## Simplicity and scope" }],
+    messages: [{ role: "user", content: [{ type: "text", text: "HARNESS_DELIVERY_PROBE_V1" }] }] }
+  const message = { assistantMessageID: "a" }
+  const reply = event("text.ended", 2, message)
+  const other = event("text.ended", 2, { ...message, sessionID: "other" })
+  let nonce
+  const { text } = await fixture([
+    event("step.started", 1, { ...message, agent: "solo", model }),
+    event("step.started", 1, { ...message, sessionID: "other", agent: "solo", model }),
+    async (_, hooks) => {
+      const ordinary = { ...request, messages: [] }
+      await hooks.get("context")(ordinary)
+      assert.equal(request.system.length, 1)
+      await hooks.get("context")(request)
+      nonce = request.system.at(-1).text.match(/harness-[0-9a-f]{24}/)[0]
+      assert.ok(!JSON.stringify(request.messages).includes(nonce))
+      reply.data.text = other.data.text = nonce
+    },
+    other, reply,
+    ...["other", "private-session"].flatMap(sessionID => [
+      event("step.ended", 3, { ...message, sessionID, finish: "stop" }),
+      event("execution.succeeded", 4, { sessionID }),
+    ]),
+  ])
+  assert.match(text, /공통 지침 표식 있음 2 · 없음 0 · 전달 확인 1\/1/)
+  assert.ok(!(text + readFileSync(file, "latin1")).includes(nonce))
+})
+
+test("blank stop, native exhaustion and visible output are distinct; no extra model request", async () => {
+  const msg = { assistantMessageID: "a" }
+  const events = (part, finish = "stop") => [
+    event("step.started", 1, { ...msg, model, agent: "worker" }),
+    ...part,
+    event("step.ended", 3, { ...msg, finish }),
+  ]
+  const { text } = await fixture([
+    ...events([event("text.ended", 2, { ...msg, text: " \n " })]),
+    ...events([event("text.ended", 2, { ...msg, text: "private output" })]),
+    ...events([event("tool.called", 2, { ...msg, id: "tool" })]),
+    ...events([], "length"),
+    event("step.failed", 4, msg), event("execution.interrupted", 5),
+    ...events([]), event("execution.failed", 6, { error: { type: "empty-response" } }),
+  ])
+  assert.match(text, /빈 응답 단계 2 · 호스트 재시도 소진 1/)
+  assert.doesNotMatch(text + readFileSync(file, "latin1"), /private output/)
+})
+
+test("check observations follow the worker and never upgrade a self-reported result", async () => {
+  const task = "ses_worker"
+  const { text } = await fixture([session("ses_lead"), session(task, "ses_lead"), ...step(task, "worker", 10, 0),
+    async (mark, hooks) => {
+      const after = hooks.get("execute.after")
+      const shell = (command, exit, sessionID = task) => after({ tool: "shell", agent: "worker", sessionID,
+        input: { command }, status: "completed", result: { metadata: { status: "completed", exit } } })
+      await shell("npm run build", 0)
+      await after({ tool: "patch", sessionID: task, agent: "worker", status: "completed" })
+      await shell("npm test -- private-path", 1)
+      await shell("npm test", 0, "ses_other")
+      await shell("npm run lint || true", 0)
+      await shell("pnpm typecheck", 0)
+      assert.ok(await mark("lead", "ses_lead", task, "success"))
+      assert.ok(await mark("lead", "ses_lead", task, "success"))
+    }])
+  assert.match(text, /보고 success · 종료 코드 test=1, typecheck=0/)
+  assert.equal(text.match(/보고 success/g).length, 1)
+  assert.doesNotMatch(text + readFileSync(file, "latin1"), /private-path|build=0|lint=0/)
+})
+
+test("only explicit recovery after same-session compaction failure supplies one bounded local summary", async () => {
+  const sessionID = "private-session"
+  const calls = []
+  const request = { sessionID, messages: ["user", "tool", "assistant", "user"].map((role, i) => ({
+    role, content: [{ type: "reasoning", text: "private-thought" }, { type: "text", text: role + i + "x".repeat(5000) }],
+  })) }
+  const failed = type => event("compaction.failed", 1, { error: { type } })
+  const { text } = await fixture([failed("aborted"), failed("compaction.interrupted"),
+    async (_, hooks, commands) => {
+      const run = commands.get("harness-recover").execute
+      await assert.rejects(run({ sessionID }))
+      await hooks.get("compaction")(request)
+      assert.equal(request.result, undefined)
+    },
+    failed("compaction.failed"),
+    async (_, hooks, commands) => {
+      const run = commands.get("harness-recover").execute
+      await assert.rejects(run({ sessionID: "other" }))
+      await run({ sessionID })
+      await assert.rejects(run({ sessionID }))
+      const compact = hooks.get("compaction")
+      await compact({ ...request, sessionID: "other" })
+      await compact(request)
+      assert.match(request.result.summary, /user0xxx.*"latest":"user3xxx.*assistant2xxx/)
+      assert.doesNotMatch(request.result.summary, /private-thought|tool1xxx/)
+      assert.ok(request.result.summary.length < 2200)
+      const again = { sessionID, messages: request.messages }
+      await compact(again)
+      assert.equal(again.result, undefined)
+      await assert.rejects(run({ sessionID }))
+    }], { host: { async compact(input) { calls.push(input) } } })
+  assert.deepEqual(calls, [{ sessionID }])
+  assert.match(text, /압축 실패 1 · 로컬 요약 제공 1/)
+  assert.doesNotMatch(text + readFileSync(file, "latin1"), /private-thought|user[03]xxx/)
 })
 
 test("the SDK loads the same clone DB from a deep sibling, not cwd, HOME or XDG", async () => {
