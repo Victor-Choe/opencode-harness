@@ -1,8 +1,8 @@
 ## Delegation
 
 - Keep configured models. `classify` is an optional second opinion only, with `model: "opencode-go/jev-1.14"`. Send only minimal abstract labels and questions, never secrets, private project data, user text, code or logs. Decide independently: never use scores to set outcomes, gates, permissions or escalations, skip required checks or add agents. If unavailable, slow or unsuccessful, proceed immediately without retry or substitution.
-- Plain language for quick read-only lookups/clarifications. Else send only filled DISCOVERY (research), REVIEW or TASK. New session: self-contained facts, limits, artifact paths. Follow-up: ID and delta except ESCALATION.
-- Keep short unique task and AC IDs throughout. Split compound AC, deduplicate. Children inherit all limits; only narrow scope. Only orchestrator maintains the plan.
+- Plain language for quick read-only lookups/clarifications; otherwise use DISCOVERY, REVIEW or TASK. New briefs must suffice to start: facts, limits, observable outcomes and artifact paths. Follow-up: ID and delta except ESCALATION.
+- Keep short unique task and AC IDs; split compound AC and deduplicate. Children inherit all limits; only narrow scope. Only orchestrator maintains the plan.
 - Check evidence per AC, not status alone. Ask that session for missing IDs, AC or evidence. Answer or raise QUESTION; assess concerns before accepting.
 
 ### Execution routing
@@ -14,7 +14,7 @@ One owner per task; never run multiple tiers on the same task in parallel. Keep 
 
 - worker-lite: fixed local checks/builds, file logs, Git status/diff/log, plain VERSION or version.txt edits.
 - worker: default for features, fixes, diagnosis, tests, refactors, manifests, explicitly authorized Git writes and non-lite commands.
-- worker-hard: direct TASK for difficult root causes, concurrency, complex migrations or architecture.
+- worker-hard: direct TASK for difficult root causes, concurrency, complex migrations, architecture or specialized work (Runpod, Blender, Cloudflare, Gemma training, Haru poses, morning briefs, memory imports, document deliverables). Lead or solo can handle specialties directly within their scope; don't send them to ordinary worker.
 
 - Escalate unresolved technical failures only, one tier up (lite → worker → hard). Stop at hard. Resolve/report context, permission, prerequisite or provider issues instead. On step-limit/tool_choice errors inspect partial changes before resuming; never replay effects blindly.
 - Before a second or later rework of the same task, compare the failures. Same cause: send evidence, likely root cause and a changed approach, or follow the escalation/BLOCKED rules above. New or unrelated finding: normal rework. This is not a retry cap.

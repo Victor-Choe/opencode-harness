@@ -17,7 +17,7 @@ const warn = "GUARD: Repeated failure. Change approach before rerunning."
 const leadStop = "GUARD: Stop this approach. Make no further attempts at it. Tell the user what failed and show the evidence."
 const stop = 'GUARD: Stop this approach. Make no further attempts at it. Return RESULT with the evidence and "GUARD: repeated failure". The parent decides on escalation. Missing permissions or external prerequisites are BLOCKED, not an escalation.'
 
-function remember<T>(map: Map<string, T>, key: string, value: T) {
+export function remember<T>(map: Map<string, T>, key: string, value: T) {
   map.delete(key)
   map.set(key, value)
   if (map.size > 256) map.delete(map.keys().next().value!)
@@ -103,7 +103,7 @@ function outcome(event: After) {
   return [metadata.exit, text]
 }
 
-function append(event: After, note: string) {
+export function append(event: After, note: string) {
   if (event.status === "error") {
     event.error = new ToolError({ message: `${errorText(event.error)}\n\n${note}`, metadata: event.error.metadata })
   } else {

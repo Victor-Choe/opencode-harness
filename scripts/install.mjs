@@ -12,8 +12,8 @@ export const managed = [
 ]
 const directories = [".agent", ".agent/roles", ".agent/templates"]
 const config = "opencode.jsonc"
-const modules = ["index", "metrics", "report", "rpc", "tui", "database", "usage", "outcomes", "profile", "tracking",
-  "guard", "git", "checkpoint", "worktree", "sessions", "git-tools", "inspect", "patch"]
+const modules = ["index", "progress", "evidence", "metrics", "report", "rpc", "tui", "database", "usage", "outcomes", "profile", "tracking",
+  "guard", "git", "checkpoint", "worktree", "sessions", "git-tools", "inspect", "patch", "runtime"]
 const outputs = modules.map(name => `dist/${name}.js`)
 const stat = path => fs.lstatSync(path, { throwIfNoEntry: false })
 
