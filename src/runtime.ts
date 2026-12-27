@@ -19,6 +19,13 @@ type State = {
 // an individual check, and even exit 0 does not prove an acceptance criterion.
 const check = /^(?:(?:npm run|pnpm(?: run)?|yarn(?: run)?|bun run) (test|build|lint|typecheck)|(?:npm|bun) (test))(?: [\w./:@=-]+)*$/
 
+export function checkKind(input: unknown) {
+  const { command, background } = (input ?? {}) as Record<string, unknown>
+  if (background || typeof command !== "string") return
+  const match = check.exec(command.trim())
+  return match?.[1] ?? match?.[2]
+}
+
 function excerpts(messages: SessionCompaction["messages"]) {
   let first = "", latest = "", reply = ""
   for (const message of messages) {
@@ -128,9 +135,7 @@ export function runtime() {
     }
     if (event.status !== "completed" || event.tool !== "shell" || event.result.metadata?.status !== "completed") return
     const exit = event.result.metadata.exit
-    const command = (event.input as { command?: unknown } | null)?.command
-    const match = typeof command === "string" && check.exec(command.trim())
-    const kind = match && (match[1] ?? match[2])
+    const kind = checkKind(event.input)
     if (kind && typeof exit === "number" && Number.isSafeInteger(exit)) (row.checks ??= new Map()).set(kind, exit)
   }
 

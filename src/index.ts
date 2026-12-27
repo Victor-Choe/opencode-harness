@@ -1,7 +1,9 @@
 import { Plugin } from "@opencode/plugin"
+import type { SessionRequest } from "@opencode/plugin/promise/session"
 import { fileURLToPath } from "node:url"
 import { checkpointTool } from "./checkpoint.js"
 import { history } from "./database.js"
+import { workingContext } from "./evidence.js"
 import { gitTools } from "./git-tools.js"
 import { checkNavigation, failureGuard } from "./guard.js"
 import { incrementalContext } from "./progress.js"
@@ -25,7 +27,8 @@ export default Plugin.define({
     const controller = new AbortController()
     const collect = collector()
     const context = contextWindow()
-    const progress = incrementalContext()
+    const progress = incrementalContext(workspace, directory)
+    const work = workingContext(ctx, workspace, controller.signal)
     let degraded = false
     let stopped = false
 
@@ -33,21 +36,36 @@ export default Plugin.define({
     const live = runtime()
     await ctx.tool.hook("execute.before", event => {
       checkNavigation(workspace, event)
+      progress.before(event)
       guard.before(event)
       if (event.tool === "subagent") return checkDelegation(ctx, controller.signal, event)
+      return work.before(event).catch(() => { degraded = true })
     })
     await ctx.tool.hook("execute.after", event => {
+      const length = progress.text(event)?.length
       guard.after(event)
       try { live.after(event) } catch { degraded = true }
+      return work.after(event).then(() => progress.after(event, length)).catch(() => { degraded = true })
     })
-    await ctx.session?.hook?.("prompt", guard.prompt)
+    await ctx.session?.hook?.("prompt", event => {
+      guard.prompt(event)
+      progress.reset(event.sessionID)
+      work.prompt(event.sessionID, event.prompt?.text)
+    })
     await ctx.session?.hook?.("context", event => {
       try { live.context(event) } catch { degraded = true }
       try { progress.context(event) } catch { degraded = true }
     })
+    function cleanHistory(event: SessionRequest) {
+      try { progress.clean(event) } catch { degraded = true }
+    }
     await ctx.session?.hook?.("compaction", event => {
+      progress.reset(event.sessionID)
+      cleanHistory(event)
       try { live.compaction(event) } catch { degraded = true }
     })
+    await ctx.session?.hook?.("generate", cleanHistory)
+    await ctx.session?.hook?.("title", cleanHistory)
     await ctx.command?.transform(editor => editor.add({
       name: "harness-recover",
       description: "압축 실패 후 로컬 발췌로 재압축합니다. 이전 맥락 일부가 생략됩니다.",

@@ -67,6 +67,15 @@ function snapshot({ cwd, info, files }: State, key: Buffer, end: number, budget:
   return { head: info.head, files: prints, truncated: prints.size < files.length }
 }
 
+export async function fingerprint(root: string, repo: string, key: Buffer, end: number) {
+  const state = await status(await inspect(root, repo, end), false)
+  if (state.info.operation || state.info.submodules) return
+  const print = snapshot(state, key, end, { files: 256, bytes: 8 * 1024 * 1024 })
+  if (print.truncated || [...print.files.values()].some(file => !file.digest)) return
+  remaining(end)
+  return createHmac("sha256", key).update(JSON.stringify([state.info, ...print.files])).digest("hex")
+}
+
 async function compare(state: State, after: Snapshot, before?: Snapshot) {
   const headMoved = before && before.head !== after.head
   const info = { repo: state.info.repo, head: after.head, before: before?.head, headMoved }
