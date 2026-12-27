@@ -1,31 +1,50 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
-import { chmodSync, existsSync, linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync,
-  readlinkSync, renameSync, rmSync, symlinkSync, unlinkSync, utimesSync, writeFileSync } from "node:fs"
+import {
+  chmodSync,
+  existsSync,
+  linkSync,
+  lstatSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  readdirSync,
+  readlinkSync,
+  renameSync,
+  rmSync,
+  symlinkSync,
+  unlinkSync,
+  utimesSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { dirname, join } from "node:path"
-import { test } from "node:test"
-import { pathToFileURL } from "node:url"
+import { test, vi, type TestContext } from "vitest"
+import type { Assert, Context } from "../src/git.js"
 import { Error as ToolError } from "@opencode/plugin/promise/tool"
-import { build } from "./fixture.mjs"
+import { build } from "./fixture.ts"
 
-const { gitTools } = await import(pathToFileURL(join(build, "git-tools.js")))
-const ctx = { agent: "worker", sessionID: "ses_a", messageID: "msg", id: "tool" }
+const { gitTools }: typeof import("../src/git-tools.js") = await import(join(build, "git-tools.js"))
+const ctx: Context = { agent: "worker", sessionID: "ses_a", messageID: "msg", id: "tool" }
 const repo = "apps/main"
 
-function write(path, data) {
+type DiffFile = Awaited<ReturnType<typeof import("../src/patch.js").diff>>["files"][number]
+
+function write(path: string, data: string | Buffer) {
   mkdirSync(dirname(path), { recursive: true })
   writeFileSync(path, data)
 }
 
 // Hash every fixture's index separately and the entire administrative tree,
 // including linked worktree registrations. Also catch rewrites of equal bytes.
-function checksums(root) {
-  const admin = createHash("sha256"), index = createHash("sha256")
-  function walk(dir, inside = false) {
+function checksums(root: string) {
+  const admin = createHash("sha256"),
+    index = createHash("sha256")
+  function walk(dir: string, inside = false) {
     for (const name of readdirSync(dir).sort()) {
-      const path = join(dir, name), s = lstatSync(path, { bigint: true })
+      const path = join(dir, name),
+        s = lstatSync(path, { bigint: true })
       const track = inside || name === ".git"
       if (track) {
         admin.update(`${path} ${s.mode} ${s.ino} ${s.mtimeNs}`)
@@ -43,21 +62,25 @@ function checksums(root) {
   return [index.digest("hex"), admin.digest("hex")]
 }
 
-function setup(t, initial = true) {
+function setup(t: TestContext, initial = true) {
   const base = join(tmpdir(), "opencode")
   mkdirSync(base, { recursive: true })
   const temp = mkdtempSync(join(base, "git-tools-"))
-  t.after(() => rmSync(temp, { recursive: true, force: true }))
-  const root = join(temp, "workspace"), main = join(root, repo)
+  t.onTestFinished(() => rmSync(temp, { recursive: true, force: true }))
+  const root = join(temp, "workspace"),
+    main = join(root, repo)
   mkdirSync(root)
-  const run = (cwd, ...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid",
-    "-c", "core.hooksPath=/dev/null", ...args], { cwd, encoding: "utf8", stdio: "pipe",
-    env: { HOME: temp, GIT_CONFIG_NOSYSTEM: "1", PATH: process.env.PATH } }).trim()
-  const git = (...args) => run(main, ...args)
-  const init = path => run(root, "init", "-qb", "main", path)
+  const run = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", ...args],
+      { cwd, encoding: "utf8", stdio: "pipe", env: { HOME: temp, GIT_CONFIG_NOSYSTEM: "1", PATH: process.env.PATH } },
+    ).trim()
+  const git = (...args: string[]) => run(main, ...args)
+  const init = (path: string) => run(root, "init", "-qb", "main", path)
   init(repo)
-  const file = path => join(main, path)
-  const put = (path, value) => write(file(path), value)
+  const file = (path: string) => join(main, path)
+  const put = (path: string, value: string | Buffer) => write(file(path), value)
   if (initial) {
     put("base", "original\n")
     put("stale", "unchanged\n")
@@ -67,17 +90,38 @@ function setup(t, initial = true) {
     const time = new Date(Date.now() - 10000)
     utimesSync(file("stale"), time, time)
   }
-  const requests = []
-  function instance(deny, directory = root, project = directory, stopped) {
-    const tools = gitTools(root, async request => {
-      requests.push(request)
-      if (deny?.(request)) throw new ToolError({ message: `Permission denied: ${request.action}`,
-        error: { _tag: "Permission.BlockedError", permission: request.action, resources: request.resources, rules: [] } })
-    }, directory, project, stopped)
-    return async (name, input = {}, context = ctx) => {
+  const requests: Parameters<Assert>[0][] = []
+  function instance(
+    deny?: (request: Parameters<Assert>[0]) => boolean,
+    directory = root,
+    project = directory,
+    stopped?: AbortSignal,
+  ) {
+    const tools = gitTools(
+      root,
+      async request => {
+        requests.push(request)
+        if (deny?.(request))
+          throw new ToolError({
+            message: `Permission denied: ${request.action}`,
+            error: {
+              _tag: "Permission.BlockedError",
+              permission: request.action,
+              resources: request.resources,
+              rules: [],
+            },
+          })
+      },
+      directory,
+      project,
+      stopped,
+    )
+    return async (name: string, input: Record<string, unknown> = {}, context = ctx) => {
       const before = checksums(temp)
       try {
-        const result = await tools.find(tool => tool.name === `harness_${name}`).execute(input, context)
+        const tool = tools.find(tool => tool.name === `harness_${name}`)
+        if (!tool) throw new Error(`Missing harness_${name}`)
+        const result = await tool.execute(input, context)
         return JSON.parse(result.content)
       } finally {
         assert.deepEqual(checksums(temp), before, `Git metadata changed in harness_${name}`)
@@ -85,9 +129,9 @@ function setup(t, initial = true) {
     }
   }
   const call = instance()
-  const diff = (input = {}) => call("diff", { repo, ...input })
+  const diff = (input: Record<string, unknown> = {}) => call("diff", { repo, ...input })
   const capture = () => call("changes", { action: "capture", repos: [repo] })
-  const compare = id => call("changes", { action: "compare", id }, { ...ctx, sessionID: "ses_b" })
+  const compare = (id?: string) => call("changes", { action: "compare", id }, { ...ctx, sessionID: "ses_b" })
   return { root, temp, file, put, main, run, git, init, instance, requests, call, diff, capture, compare }
 }
 
@@ -107,7 +151,12 @@ test("inventory refreshes selected live hints, never publishes manifest values o
   assert.doesNotMatch(JSON.stringify(first), /private/)
   put("package.json", '{"scripts":{"check":"private"}}')
   for (const path of ["src/index.ts", "AGENTS.md", "CLAUDE.md"]) unlinkSync(file(path))
-  assert.deepEqual((await call("repos", query)).inventory[0], { repo, files: ["package.json"], scripts: ["check"], skipped: [] })
+  assert.deepEqual((await call("repos", query)).inventory[0], {
+    repo,
+    files: ["package.json"],
+    scripts: ["check"],
+    skipped: [],
+  })
   const denied = instance(r => r.action === "read" && r.resources[0] === `${repo}/package.json`)
   assert.deepEqual((await denied("repos", query)).inventory[0], { repo, files: [], skipped: ["package.json"] })
   const outside = instance(undefined, join(root, "other"))
@@ -120,7 +169,11 @@ test("inventory refreshes selected live hints, never publishes manifest values o
   write(join(temp, "external"), '{"scripts":{"build":"hidden"}}')
   symlinkSync(join(temp, "external"), file("package.json"))
   symlinkSync(temp, file("app"))
-  assert.deepEqual((await call("repos", query)).inventory[0], { repo, files: [], skipped: ["package.json", "app/_layout.tsx"] })
+  assert.deepEqual((await call("repos", query)).inventory[0], {
+    repo,
+    files: [],
+    skipped: ["package.json", "app/_layout.tsx"],
+  })
   await assert.rejects(call("repos", { inventory: ["../escape"] }))
 })
 
@@ -144,12 +197,13 @@ test("bounded nested discovery, root checkout and registered linked worktrees on
   assert.deepEqual(result.repos.sort(), [".", repo, `${repo}/inner`, linked].sort())
   assert.equal(result.truncated, "depth")
   assert.equal((await call("status")).truncated, "depth")
-  for (const path of ["forged", "foreign", "module", "fake-marker"]) assert.ok(result.skipped.some(e => e.repo === path))
+  for (const path of ["forged", "foreign", "module", "fake-marker"])
+    assert.ok(result.skipped.some((e: { repo: string }) => e.repo === path))
   const selected = await call("status", { repos: [linked, "escape", "alias", "forged", "foreign", "module", "."] })
   assert.equal(selected.skipped.length, 5)
   assert.equal(selected.repos[0].branch, "topic")
   assert.equal(selected.repos[1].unborn, true)
-  assert.ok((await diff()).files.some(f => f.path === "inner" && f.skipped === "nested repository"))
+  assert.ok((await diff()).files.some((f: DiffFile) => f.path === "inner" && f.skipped === "nested repository"))
   write(join(main, ".git/worktrees/main--topic/gitdir"), `${join(root, "other/.git")}\n`)
   assert.ok((await diff({ repo: linked })).skipped)
 })
@@ -160,7 +214,14 @@ test("strict schemas, permissions, traversal, symlinked components and unlinked 
     await assert.rejects(diff({ repo: path }))
     await assert.rejects(diff({ paths: [path] }))
   }
-  for (const input of [{ paths: [] }, { paths: ["a", "a"] }, { mode: "raw" }, { paths: true }, { patch: "yes" }, { cursor: "x" }])
+  for (const input of [
+    { paths: [] },
+    { paths: ["a", "a"] },
+    { mode: "raw" },
+    { paths: true },
+    { patch: "yes" },
+    { cursor: "x" },
+  ])
     await assert.rejects(diff(input))
   await assert.rejects(call("repos", { depth: 1 }))
   await assert.rejects(call("status", { paths: 1 }))
@@ -168,9 +229,17 @@ test("strict schemas, permissions, traversal, symlinked components and unlinked 
   await assert.rejects(call("changes", { action: "compare", repos: [repo] }))
   assert.equal(requests.length, 0)
   const deny = instance(() => true)
-  for (const [name, input] of [["repos", {}], ["status", {}], ["diff", { repo }], ["changes", { action: "capture" }]])
+  for (const [name, input] of [
+    ["repos", {}],
+    ["status", {}],
+    ["diff", { repo }],
+    ["changes", { action: "capture" }],
+  ] as const)
     await assert.rejects(deny(name, input), /denied/)
-  assert.deepEqual(requests.map(r => r.resources[0]), [root, root, `combined ${join(root, repo)}`, `capture ${root}`])
+  assert.deepEqual(
+    requests.map(r => r.resources[0]),
+    [root, root, `combined ${join(root, repo)}`, `capture ${root}`],
+  )
   for (const r of requests) {
     assert.deepEqual(r.save, [])
     assert.deepEqual(r.source, { type: "tool", id: ctx.id, messageID: ctx.messageID })
@@ -184,14 +253,14 @@ test("strict schemas, permissions, traversal, symlinked components and unlinked 
   put("local", "safe")
   const result = await diff({ patch: true })
   assert.ok(!result.patch.includes("never-return") && result.patch.includes("+safe"))
-  assert.equal(result.files.filter(f => f.skipped).length, 4)
+  assert.equal(result.files.filter((f: DiffFile) => f.skipped).length, 4)
   assert.equal((await capture()).repos[0].unknown.length, 4)
   assert.ok((await diff({ paths: ["dirlink/private"], patch: true })).skipped)
   assert.ok(requests.some(r => r.action === "read" && r.resources[0] === `${repo}/local`))
   const denied = await instance(r => r.action === "read")("diff", { repo, paths: ["local"], patch: true })
   assert.ok(!denied.patch && denied.files[0].skipped === "read permission denied")
   await instance(undefined, join(root, repo))("diff", { repo, paths: ["local"], patch: true })
-  assert.deepEqual(requests.at(-1).resources, ["local"])
+  assert.deepEqual(requests.at(-1)?.resources, ["local"])
 })
 
 test("read rule denials skip a file, but user rejections stop further requests", async t => {
@@ -199,15 +268,26 @@ test("read rule denials skip a file, but user rejections stop further requests",
   put("base", "changed")
   put("another", "new")
   const input = { repo, patch: true }
-  const denied = await instance(r => r.action === "read" && r.resources[0].endsWith("/base"))("diff", input)
+  const denied = await instance(r => {
+    if (r.action !== "read") return false
+    const resource = r.resources[0]
+    if (resource === undefined) throw new Error("Missing read permission resource")
+    return resource.endsWith("/base")
+  })("diff", input)
   assert.ok(denied.patch.includes("+new") && !denied.patch.includes("+changed"))
-  assert.equal(denied.files.find(f => f.path === "base").skipped, "read permission denied")
+  assert.equal(denied.files.find((f: DiffFile) => f.path === "base").skipped, "read permission denied")
   for (const error of [
     Object.assign(new Error(), { _tag: "Permission.DeclinedError" }),
     new ToolError({ message: "stop", error: { _tag: "Permission.CorrectedError", feedback: "stop" } }),
   ]) {
     let reads = 0
-    const call = instance(r => { if (r.action === "read") { reads++; throw error } })
+    const call = instance(r => {
+      if (r.action === "read") {
+        reads++
+        throw error
+      }
+      return false
+    })
     await assert.rejects(call("diff", input), e => e === error)
     assert.equal(reads, 1)
   }
@@ -221,7 +301,8 @@ test("status includes clean, detached, unborn, staged, unstaged, deleted, confli
   const all = await call("status")
   assert.equal(all.truncated, false)
   assert.equal(all.repos.length, 2)
-  const unborn = all.repos.find(r => r.repo === "unborn"), clean = all.repos.find(r => r.repo === repo)
+  const unborn = all.repos.find((r: { repo: string }) => r.repo === "unborn"),
+    clean = all.repos.find((r: { repo: string }) => r.repo === repo)
   assert.ok(unborn.unborn && !unborn.head && unborn.staged === 1)
   assert.ok(!clean.unborn && clean.head && !clean.unstaged && !clean.paths)
   assert.ok((await call("diff", { repo: "unborn", mode: "staged", patch: true })).patch.includes("+hi"))
@@ -264,7 +345,7 @@ test("diff modes, rename permissions, delete, mode change, binary, oversized and
   const summary = await diff()
   assert.equal(summary.patch, undefined)
   assert.ok(!requests.some(r => r.action === "read"))
-  const by = name => summary.files.find(f => f.path === name)
+  const by = (name: string) => summary.files.find((f: DiffFile) => f.path === name)
   assert.equal(by("renamed").from, "base")
   assert.equal(by("stale").status, "D")
   assert.equal(by("mode").newMode, "100755")
@@ -272,19 +353,28 @@ test("diff modes, rename permissions, delete, mode change, binary, oversized and
   assert.ok(by("oversized").skipped.includes("oversized"))
   assert.equal(by("module").skipped, "gitlink")
   assert.equal(by("module").status, "A")
-  for (const [mode, old, now] of [["combined", "first", "third"], ["unstaged", "second", "third"], ["staged", "first", "second"]]) {
+  for (const [mode, old, now] of [
+    ["combined", "first", "third"],
+    ["unstaged", "second", "third"],
+    ["staged", "first", "second"],
+  ]) {
     const result = await diff({ mode, patch: true, paths: ["edit"] })
     assert.ok(result.patch.includes(`-${old}\n+${now}`))
     assert.equal(result.files.length, 1)
   }
   const result = await diff({ patch: true })
-  assert.ok(result.patch.includes("+loose") && result.patch.includes("-unchanged") && result.patch.includes("rename from base"))
-  assert.ok(!requests.some(r => r.resources[0].endsWith("/module")))
+  assert.ok(
+    result.patch.includes("+loose") && result.patch.includes("-unchanged") && result.patch.includes("rename from base"),
+  )
+  assert.ok(requests.every(r => r.resources[0]?.endsWith("/module") === false))
   for (const name of ["base", "renamed"]) {
-    const denied = await instance(r => r.action === "read" && r.resources[0] === `${repo}/${name}`)("diff",
-      { repo, patch: true, paths: ["renamed", "edit"] })
+    const denied = await instance(r => r.action === "read" && r.resources[0] === `${repo}/${name}`)("diff", {
+      repo,
+      patch: true,
+      paths: ["renamed", "edit"],
+    })
     assert.ok(denied.patch.includes("+third") && !denied.patch.includes("rename from"))
-    assert.equal(denied.files.find(f => f.path === "renamed").skipped, "read permission denied")
+    assert.equal(denied.files.find((f: DiffFile) => f.path === "renamed").skipped, "read permission denied")
   }
   assert.equal((await call("status")).repos[0].submodules, "ignored")
 })
@@ -294,7 +384,8 @@ test("pages are byte bounded, lossless UTF-8 and never mixed across changes or p
   const line = "가".repeat(7500)
   put("paged", line + "\n")
   const first = await diff({ patch: true })
-  let body = first.patch, cursor = first.next
+  let body = first.patch,
+    cursor = first.next
   assert.ok(first.truncated && cursor && Buffer.byteLength(body) <= 8192)
   while (cursor) {
     const page = await diff({ patch: true, cursor })
@@ -315,7 +406,8 @@ test("pages are byte bounded, lossless UTF-8 and never mixed across changes or p
 
 test("Git counts and applicable separated hunks, literal names, no redaction outside the shown context", async t => {
   const { temp, put, git, diff } = setup(t)
-  const path = "src/[a].ts", copy = join(temp, "copy")
+  const path = "src/[a].ts",
+    copy = join(temp, "copy")
   const lines = Array.from({ length: 200 }, (_, n) => `line ${n}\n`)
   lines[100] = `const password = "fixture-value"\n`
   put(path, lines.join(""))
@@ -329,7 +421,10 @@ test("Git counts and applicable separated hunks, literal names, no redaction out
   put("src/a.ts", "unselected\n")
   const selected = { paths: [path] }
   const summary = await diff(selected)
-  assert.deepEqual(summary.files.map(f => [f.path, f.added, f.removed]), [[path, 2, 2]])
+  assert.deepEqual(
+    summary.files.map((f: DiffFile) => [f.path, f.added, f.removed]),
+    [[path, 2, 2]],
+  )
   const result = await diff({ ...selected, patch: true })
   assert.equal(result.patch.match(/^@@ /gm)?.length, 2)
   assert.ok(!result.patch.includes("fixture-value") && !result.patch.includes("unselected"))
@@ -350,8 +445,8 @@ test("unborn SHA-256 uses the repository's unwritten empty tree; large tracked s
   for (const mode of ["staged", "combined"]) {
     const result = await call("diff", { repo: "sha256", mode, patch: true })
     assert.ok(result.patch.includes("+two"))
-    assert.equal(result.files.find(f => f.path === "small").added, 2)
-    assert.ok(result.files.find(f => f.path === "large").skipped.includes("oversized"))
+    assert.equal(result.files.find((f: DiffFile) => f.path === "small").added, 2)
+    assert.ok(result.files.find((f: DiffFile) => f.path === "large").skipped.includes("oversized"))
   }
 })
 
@@ -362,7 +457,7 @@ test("ordinary source, expressions and hashes pass; literal credentials and secr
   git("commit", "-qm", "existing env")
   put(".env", "after\n")
   put("base", "ordinary\n")
-  const safe = [
+  const safe: [string, string][] = [
     ["src/token.service.ts", "const token = await getToken()"],
     ["src/token/issuer.ts", "const token = sign(payload)"],
     ["src/secret-store.ts", "secret: sessionSecret,"],
@@ -373,9 +468,9 @@ test("ordinary source, expressions and hashes pass; literal credentials and secr
     ["assert.ts", "if (token === 'expected') return true"],
     ["commit", "a123456789".repeat(4)],
     ["digest", "ab123456".repeat(8)],
-    [".env.example", "PASSWORD=${PASSWORD}"],
+    [".env.example", `PASSWORD=\${PASSWORD}`],
   ]
-  const literals = [
+  const literals: [string, string][] = [
     ["values.ts", "const apiKey = 'fixture-only'"],
     ["quoted.json", '{"client_secret": "fixture-only"}'],
     ["plain.ini", "PASSWORD=fixture-only"],
@@ -387,12 +482,23 @@ test("ordinary source, expressions and hashes pass; literal credentials and secr
     ["pem-header", "-----BEGIN PRIVATE KEY-----"],
     ["pem-body", "MTIzNDU2".repeat(8)],
   ]
-  const stores = [".env.local", "tls.crt", "id_rsa", ".npmrc", ".aws/config", "secret.yaml",
-    "client_credentials.json", "credentials", "access-token.txt", "session-secret.toml", "secret.ini"]
+  const stores = [
+    ".env.local",
+    "tls.crt",
+    "id_rsa",
+    ".npmrc",
+    ".aws/config",
+    "secret.yaml",
+    "client_credentials.json",
+    "credentials",
+    "access-token.txt",
+    "session-secret.toml",
+    "secret.ini",
+  ]
   for (const [path, data] of [...safe, ...literals]) put(path, data + "\n")
   for (const path of stores) put(path, "fixture-only")
   const result = await diff({ patch: true })
-  const file = path => result.files.find(f => f.path === path)
+  const file = (path: string) => result.files.find((f: DiffFile) => f.path === path)
   assert.ok(result.patch.includes("+ordinary") && !result.patch.includes("fixture-only"))
   for (const [path] of safe) assert.ok(!file(path).skipped && result.patch.includes(`b/${path}`), path)
   for (const [path] of literals) assert.equal(file(path).skipped, "sensitive content", path)
@@ -406,7 +512,7 @@ test("credential checks bound repeated near-matches on 128 KiB lines", async t =
     const start = performance.now()
     const result = await diff({ patch: true })
     const ms = performance.now() - start
-    t.diagnostic(`128 KiB ${pattern}: ${ms.toFixed(1)} ms including Git and metadata checks`)
+    console.info(`128 KiB ${pattern}: ${ms.toFixed(1)} ms including Git and metadata checks`)
     assert.ok(result.next && ms < 2000)
   }
 })
@@ -439,7 +545,7 @@ test("withholds sensitive old and new paths, unpaired moves and embedded credent
   put("base", "independent edit")
   for (const mode of ["combined", "unstaged", "staged"]) {
     const guarded = await diff({ patch: true, mode, paths: ["loose", "base"] })
-    assert.ok(guarded.files.find(f => f.path === "loose").skipped.includes("move"))
+    assert.ok(guarded.files.find((f: DiffFile) => f.path === "loose").skipped.includes("move"))
     assert.ok(!guarded.patch.includes(canary))
     if (mode !== "staged") assert.ok(guarded.patch.includes("+independent edit"))
   }
@@ -451,7 +557,7 @@ test("withholds sensitive old and new paths, unpaired moves and embedded credent
   for (const mode of ["staged", "unstaged", "combined"]) {
     const result = await diff({ mode, patch: true })
     assert.ok(!result.patch.includes(canary))
-    assert.ok(result.files.some(f => f.skipped === "sensitive content"))
+    assert.ok(result.files.some((f: DiffFile) => f.skipped === "sensitive content"))
   }
 })
 
@@ -461,7 +567,7 @@ test("an unpaired move into a secret store withholds the deleted source, not unr
   put(".env", "changed copy")
   put("independent", "visible")
   const first = await diff({ patch: true })
-  assert.ok(first.files.find(f => f.path === "base").skipped.includes("move"))
+  assert.ok(first.files.find((f: DiffFile) => f.path === "base").skipped.includes("move"))
   assert.ok(first.patch.includes("+visible") && !first.patch.includes("-original"))
   git("add", "-A")
   const staged = await diff({ patch: true, mode: "staged", paths: ["base"] })
@@ -470,7 +576,8 @@ test("an unpaired move into a secret store withholds the deleted source, not unr
 
 test("no repo commands, filter processes, hooks, external diff, textconv, fsmonitor or lazy fetch", async t => {
   const { git, file, put, temp, diff, call, capture } = setup(t)
-  const marker = join(temp, "marker"), script = join(temp, "unsafe")
+  const marker = join(temp, "marker"),
+    script = join(temp, "unsafe")
   write(script, `#!/bin/sh\ntouch '${marker}'\nexit 1\n`)
   chmodSync(script, 0o700)
   for (const key of ["core.fsmonitor", "diff.external", "diff.unsafe.command", "diff.unsafe.textconv", "core.pager"])
@@ -529,9 +636,15 @@ test("cross-session baselines detect pre-existing edits, deletions, staging, rev
   unlinkSync(file("to-delete"))
   git("add", "to-stage")
   const changed = await compare(baseline.id)
-  assert.deepEqual(changed.repos[0].changes.map(c => c.path).sort(), ["base", "stale", "to-delete", "to-stage", "untracked"])
-  assert.equal(changed.repos[0].changes.find(c => c.path === "stale").change, "reverted")
-  assert.equal(changed.repos[0].changes.find(c => c.path === "to-delete").change, "deleted")
+  assert.deepEqual(changed.repos[0].changes.map((c: { path: string }) => c.path).sort(), [
+    "base",
+    "stale",
+    "to-delete",
+    "to-stage",
+    "untracked",
+  ])
+  assert.equal(changed.repos[0].changes.find((c: { path: string }) => c.path === "stale").change, "reverted")
+  assert.equal(changed.repos[0].changes.find((c: { path: string }) => c.path === "to-delete").change, "deleted")
   assert.ok(!changed.repos[0].headMoved && changed.note.includes("anyone"))
   git("commit", "-qm", "commit")
   assert.ok((await compare(baseline.id)).repos[0].headMoved)
@@ -543,7 +656,7 @@ test("cross-session baselines detect pre-existing edits, deletions, staging, rev
   assert.ok((await old("changes", { action: "compare", id })).unknown)
   assert.ok((await compare("unknown")).unknown)
   assert.ok((await compare()).unknown)
-  t.mock.method(Date, "now", () => baseline.expires + 1)
+  vi.spyOn(Date, "now").mockImplementation(() => baseline.expires + 1)
   assert.ok((await compare(baseline.id)).unknown)
 })
 
@@ -558,7 +671,8 @@ test("changes lists both paths of a staged rename while status and diff preserve
   const result = await compare(before.id)
   assert.ok(result.note.includes("only repos captured"))
   assert.deepEqual(result.repos[0].changes, [
-    { path: "other/a", change: "deleted" }, { path: "scope/b", change: "new change" },
+    { path: "other/a", change: "deleted" },
+    { path: "scope/b", change: "new change" },
   ])
   assert.equal((await call("status", { paths: true })).repos[0].paths[0].from, "other/a")
   assert.equal((await diff()).files[0].from, "other/a")
@@ -587,7 +701,8 @@ test("clean-to-committed changes, deletes, missing old commits and unborn baseli
   git("add", ".")
   git("commit", "-qm", "first")
   assert.equal((await compare(initial.id)).repos[0].changes.length, 2)
-  const before = await capture(), old = git("rev-parse", "HEAD")
+  const before = await capture(),
+    old = git("rev-parse", "HEAD")
   put("tracked", "second")
   git("rm", "-q", "removed")
   put("added", "third")
@@ -616,9 +731,9 @@ test("caps path lists, snapshots and file count; timeout does not claim a clean 
   assert.ok((await capture()).repos[0].truncated)
   init("second")
   let now = Date.now()
-  t.mock.method(Date, "now", () => now += 13000)
+  vi.spyOn(Date, "now").mockImplementation(() => (now += 13000))
   const timeout = await call("status", { repos: [repo, "second"] })
-  assert.ok(!timeout.repos.length && timeout.skipped.every(r => r.reason === "timeout"))
+  assert.ok(!timeout.repos.length && timeout.skipped.every((r: { reason: string }) => r.reason === "timeout"))
   assert.equal((await call("repos")).truncated, "time")
 })
 
@@ -628,7 +743,9 @@ test("discovery has a repository ceiling and an individual Git timeout", async t
   const found = await call("repos")
   assert.ok(found.truncated === "repos" && found.repos.length === 32)
   const path = process.env.PATH
-  t.after(() => { process.env.PATH = path })
+  t.onTestFinished(() => {
+    process.env.PATH = path
+  })
   const shim = join(temp, "bin/git")
   write(shim, "#!/bin/sh\nexec /bin/sleep 15\n")
   chmodSync(shim, 0o700)

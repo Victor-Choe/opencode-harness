@@ -1,9 +1,9 @@
 import assert from "node:assert/strict"
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { test } from "node:test"
+import { test, vi } from "vitest"
 import { parse } from "jsonc-parser"
-import { mergeServers, projects, setup } from "../scripts/tools.mjs"
+import { mergeServers, projects, setup } from "../scripts/tools.ts"
 
 test("portable MCP setup preserves local JSONC, including existing server overrides", () => {
   const before = `{
@@ -14,7 +14,9 @@ test("portable MCP setup preserves local JSONC, including existing server overri
   const result = mergeServers(before, servers)
   assert.match(result, /\/\/ My workspace/)
   assert.deepEqual(parse(result).mcp.servers, {
-    astgrep: { enabled: false }, custom: { type: "remote" }, codenav: servers.codenav,
+    astgrep: { enabled: false },
+    custom: { type: "remote" },
+    codenav: servers.codenav,
   })
   assert.equal(mergeServers(result, servers), result)
   assert.deepEqual(JSON.parse(mergeServers("{}", servers)).mcp.servers, servers)
@@ -24,7 +26,7 @@ test("portable MCP setup preserves local JSONC, including existing server overri
 
 test("language tools follow sibling project manifests, not workspace or repo names", t => {
   const root = mkdtempSync(join(process.cwd(), ".fixtures-tools-"))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, "lib"))
   writeFileSync(join(root, "lib/package.json"), "{}")
   assert.deepEqual(projects(root), { go: false, python: {}, linters: [], missingRuff: [] })
@@ -37,13 +39,13 @@ test("language tools follow sibling project manifests, not workspace or repo nam
   writeFileSync(join(root, "lib/package.json"), '{"devDependencies":{"eslint":"^9"}}')
   const result = projects(root)
   assert.equal(result.go, true)
-  assert.equal(result.python[api].python.pythonPath, join(api, ".venv/bin/python"))
+  assert.equal(result.python[api]?.python.pythonPath, join(api, ".venv/bin/python"))
   assert.deepEqual(result.linters.sort(), [join(root, "lib/node_modules/.bin/eslint"), join(api, ".venv/bin/ruff")])
 })
 
 test("Python and Ruff independently prefer .venv, then Pixi dev and default", t => {
   const root = mkdtempSync(join(process.cwd(), ".fixtures-tools-"))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
   const dev = join(root, ".pixi/envs/dev/bin")
   const fallback = join(root, ".pixi/envs/default/bin")
   const venv = join(root, ".venv/bin")
@@ -53,9 +55,9 @@ test("Python and Ruff independently prefer .venv, then Pixi dev and default", t 
   symlinkSync(process.execPath, join(fallback, "ruff"))
   mkdirSync(join(dev, "python")) // Searchable directory, not an interpreter
   writeFileSync(join(dev, "ruff"), "") // Not executable
-  const check = (pythonBin, ruffBin) => {
+  const check = (pythonBin: string, ruffBin: string) => {
     const result = projects(root)
-    assert.equal(result.python[root].python.pythonPath, join(pythonBin, "python"))
+    assert.equal(result.python[root]?.python.pythonPath, join(pythonBin, "python"))
     assert.deepEqual(result.linters, [join(ruffBin, "ruff")])
     assert.deepEqual(result.missingRuff, [])
   }
@@ -74,7 +76,7 @@ test("Python and Ruff independently prefer .venv, then Pixi dev and default", t 
 
 test("missing declared Ruff only warns, but missing ESLint still fails check", t => {
   const root = mkdtempSync(join(process.cwd(), ".fixtures-tools-"))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
   mkdirSync(join(root, ".opencode"))
   for (const cmd of ["git", "pyright-langserver", "typescript-language-server"])
     symlinkSync(process.execPath, join(root, cmd))
@@ -87,12 +89,12 @@ test("missing declared Ruff only warns, but missing ESLint still fails check", t
   writeFileSync(join(root, "pyproject.toml"), "[tool.ruff]")
   mkdirSync(join(root, "api"))
   writeFileSync(join(root, "api/pixi.toml"), '[dependencies]\nruff = "*"')
-  const warnings = t.mock.method(console, "warn", () => {})
-  t.mock.method(console, "log", () => {})
+  const warnings = vi.spyOn(console, "warn").mockImplementation(() => {})
+  vi.spyOn(console, "log").mockImplementation(() => {})
   assert.equal(setup(root, root, false), true)
-  assert.equal(warnings.mock.callCount(), 2)
-  assert.match(warnings.mock.calls[0].arguments[0], /Ruff/)
-  for (const name of ["codenav", "astgrep"]) {
+  assert.equal(warnings.mock.calls.length, 2)
+  assert.match(warnings.mock.calls[0]?.[0], /Ruff/)
+  for (const name of ["codenav", "astgrep"] as const) {
     const disabled = { ...servers, [name]: { ...servers[name], disabled: true } }
     writeFileSync(local, JSON.stringify({ mcp: { servers: disabled } }))
     assert.equal(setup(root, root, false), false)

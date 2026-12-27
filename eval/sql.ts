@@ -1,18 +1,26 @@
 // One short-lived child per submission. Only trusted fixture setup uses exec.
 import { readFileSync } from "node:fs"
-import { DatabaseSync, constants as sqlite } from "node:sqlite"
+import { DatabaseSync, constants as sqlite, type StatementSync } from "node:sqlite"
 import { isDeepStrictEqual } from "node:util"
-import { cases, functions } from "./corpus.mjs"
+import { cases, functions, type SqlFixture } from "./corpus.ts"
 
-function checkClauses(sql) {
-  const ends = new Map([["--", "\n"], ["/*", "*/"], ["'", "'"], ['"', '"'], ["`", "`"], ["[", "]"]])
+function checkClauses(sql: string) {
+  const ends = new Map([
+    ["--", "\n"],
+    ["/*", "*/"],
+    ["'", "'"],
+    ['"', '"'],
+    ["`", "`"],
+    ["[", "]"],
+  ])
   // SQLite accepts non-ASCII identifier characters, but skips a BOM at token start.
   const tokens = /--|\/\*|['"`()\[]|\uFEFF|[\w\u0080-\uFFFF]+/g
   let depth = 0
-  let previous
+  let previous: string | undefined
   let ordered = false
-  let match
-  while ((match = tokens.exec(sql))) {
+  while (true) {
+    const match = tokens.exec(sql)
+    if (!match) break
     const token = match[0].toLowerCase()
     const end = ends.get(token)
     if (end) {
@@ -34,7 +42,7 @@ function checkClauses(sql) {
   return ordered
 }
 
-function matches(statement, expected) {
+function matches(statement: StatementSync, expected: SqlFixture["expected"]) {
   if (statement.columns().length !== 2) return false
   statement.setReturnArrays(true)
   let index = 0
@@ -44,7 +52,7 @@ function matches(statement, expected) {
   return index === expected.length
 }
 
-function check(sql, { orders, expected }, hasOuterOrder) {
+function check(sql: string, { orders, expected }: SqlFixture, hasOuterOrder: boolean) {
   const db = new DatabaseSync(":memory:", { allowExtension: false })
   try {
     db.exec(`
@@ -57,9 +65,13 @@ function check(sql, { orders, expected }, hasOuterOrder) {
     for (const row of orders) insert.run(...row)
     db.exec("PRAGMA query_only = ON")
     db.setAuthorizer((action, table, name) => {
-      if (action === sqlite.SQLITE_SELECT || action === sqlite.SQLITE_RECURSIVE ||
-          (action === sqlite.SQLITE_READ && table === "orders") ||
-          (action === sqlite.SQLITE_FUNCTION && functions.includes(name))) return sqlite.SQLITE_OK
+      if (
+        action === sqlite.SQLITE_SELECT ||
+        action === sqlite.SQLITE_RECURSIVE ||
+        (action === sqlite.SQLITE_READ && table === "orders") ||
+        (action === sqlite.SQLITE_FUNCTION && name !== null && functions.includes(name))
+      )
+        return sqlite.SQLITE_OK
       return sqlite.SQLITE_DENY
     })
     const statement = db.prepare(sql)
@@ -79,8 +91,9 @@ try {
   const sql = readFileSync(0, "utf8").trim()
   if (!/^(select|with)\b/i.test(sql) || /[\0?@$:]/.test(sql)) throw new Error("unsupported SQL")
   const hasOuterOrder = checkClauses(sql)
-  const { fixtures } = cases.find(c => c.id === "i1")
-  process.stdout.write(fixtures.every(f => check(sql, f, hasOuterOrder)) ? "pass" : "fail")
+  const item = cases.find(c => c.id === "i1")
+  if (item?.category !== "implementation" || item.id !== "i1") throw new Error()
+  process.stdout.write(item.fixtures.every(f => check(sql, f, hasOuterOrder)) ? "pass" : "fail")
 } catch {
   process.stdout.write("invalid")
 }

@@ -132,7 +132,8 @@ export function history(scope: string, degraded = () => {}) {
   }
   function use<T>(fn: (handle: ReturnType<typeof connect>) => T) {
     try {
-      return fn(connection ??= connect(degraded))
+      connection ??= connect(degraded)
+      return fn(connection)
     } catch (error) {
       close()
       throw error

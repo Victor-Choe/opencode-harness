@@ -3,25 +3,37 @@ import { linkSync, mkdtempSync, rmSync, writeFileSync } from "node:fs"
 import { homedir } from "node:os"
 import { dirname, isAbsolute, join } from "node:path"
 import { DatabaseSync } from "node:sqlite"
-import { databaseExists, databasePath, schema } from "../dist/database.js"
-import { isSample } from "../dist/report.js"
+// Type against source even in an unbuilt clone. Only execute installed modules.
+const database = "../dist/database.js"
+const report = "../dist/report.js"
+const { databaseExists, databasePath, schema }: typeof import("../src/database.js") = await import(database)
+const { isSample }: typeof import("../src/report.js") = await import(report)
 
-function snapshot(source, path) {
+function snapshot(source: DatabaseSync, path: string) {
   const db = new DatabaseSync(path)
   try {
     db.exec("BEGIN;" + schema)
-    const insert = db.prepare("INSERT INTO samples (scope,event,created,kind,status,label,ms,first) VALUES (?,?,?,?,?,?,?,?)")
+    const insert = db.prepare(
+      "INSERT INTO samples (scope,event,created,kind,status,label,ms,first) VALUES (?,?,?,?,?,?,?,?)",
+    )
     // A single SELECT sees a consistent snapshot, including committed WAL
     // frames. Do not carry over other tables, triggers or discarded pages.
     const rows = source.prepare("SELECT scope,event,created,kind,status,label,ms,first FROM samples")
-    const digest = value => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
+    const digest = (value: unknown): value is string => typeof value === "string" && /^[0-9a-f]{64}$/.test(value)
     for (const row of rows.iterate()) {
-      if (!digest(row.scope) || !digest(row.event) || !Number.isSafeInteger(row.created) || !isSample(row))
+      const { scope, event, created } = row
+      if (
+        !digest(scope) ||
+        !digest(event) ||
+        typeof created !== "number" ||
+        !Number.isSafeInteger(created) ||
+        !isSample(row)
+      )
         throw new Error("Invalid H2 sample")
-      insert.run(row.scope, row.event, row.created, row.kind, row.status, row.label, row.ms, row.first)
+      insert.run(scope, event, created, row.kind, row.status, row.label, row.ms, row.first)
     }
     db.exec("COMMIT")
-    if (db.prepare("PRAGMA quick_check").get().quick_check !== "ok") throw new Error("Snapshot failed")
+    if (db.prepare("PRAGMA quick_check").get()?.quick_check !== "ok") throw new Error("Snapshot failed")
   } finally {
     db.close()
   }
@@ -53,7 +65,8 @@ function migrate() {
 
 if (import.meta.main) {
   try {
-    if (process.argv.length !== 2 || process.cwd() !== dirname(import.meta.dirname)) throw new Error("Invalid invocation")
+    if (process.argv.length !== 2 || process.cwd() !== dirname(import.meta.dirname))
+      throw new Error("Invalid invocation")
     migrate()
     console.log("H2 snapshot installed in data/harness.db")
   } catch {

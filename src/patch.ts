@@ -57,6 +57,7 @@ function untracked(cwd: string, file: File, limit: number) {
   const { path } = file
   const { data, mode } = readFile(cwd, path, limit)
   const text = data.toString("utf8")
+  // biome-ignore lint/suspicious/noControlCharactersInRegex: Detect binary content by its control characters.
   if (/[\0-\x08\x0b\x0c\x0e-\x1f\ufffd]/.test(text)) throw new Skip("binary")
   file.newMode = mode
   file.added = (text.match(/\n/g)?.length ?? 0) + (text && !text.endsWith("\n") ? 1 : 0)
@@ -164,7 +165,7 @@ export async function diff(state: State, input: Input, end: number, key: Buffer,
     if (patch) file.skipped = await allowed(cwd, entry, assert, ctx, directory, project)
     if (file.skipped) continue
     try {
-      let text
+      let text: string | undefined
       if (file.status === "?") {
         const read = untracked(cwd, file, Math.min(fileBytes, left))
         left -= read.bytes

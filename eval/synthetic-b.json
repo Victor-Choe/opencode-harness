@@ -1,7 +1,7 @@
 {
   "profile": "synthetic-b",
   "version": 3,
-  "hash": "28e759a894289194092c1611fa1045beb6145013f0c87cf2817f641cec9fcb6d",
+  "hash": "4c144c5ac617f67dda2a3834568855e911f2c3bccd73ea08ac07b8883dcb7067",
   "outputs": [
     { "id": "r1", "answer": "direct" },
     { "id": "r2", "answer": "report-blocker" },

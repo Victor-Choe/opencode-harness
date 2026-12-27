@@ -393,8 +393,8 @@ rm -f -- data/harness.db data/harness.db-wal data/harness.db-shm data/harness.db
 ### 수정과 업데이트
 - 링크를 통해 저장하면 `config/` 원본이 바뀝니다. 직접 `config/`에서 수정하세요.
 - `config/` 내용 변경은 재설치 없이 반영됩니다(감시 누락 시 TUI `/reload`).
-- 플러그인 코드(`src/`)·의존성·관리 파일 목록이 바뀌면 모든 호스트를 중지하고 `npm run setup`을 다시 실행합니다. 빌드 대상은 `scripts/install.mjs`의 모듈 목록을 따르며 `git-tools.ts`, `inspect.ts`, `patch.ts`를 포함합니다.
-- `npm run setup`(`node scripts/install.mjs --apply`)은 사전 검사 → 임시 폴더에서 `npm ci --ignore-scripts` 및 TypeScript 빌드 → 재검사 → `node_modules/`·`dist/` 교체 → 링크 생성 순으로 동작합니다. 빌드 실패 시 기존 설치를 유지합니다.
+- 플러그인 코드(`src/`)·의존성·관리 파일 목록이 바뀌면 모든 호스트를 중지하고 `npm run setup`을 다시 실행합니다. 빌드 대상은 `scripts/install.ts`의 모듈 목록을 따르며 `git-tools.ts`, `inspect.ts`, `patch.ts`를 포함합니다.
+- `npm run setup`(`node scripts/install.ts --apply`)은 사전 검사 → 임시 폴더에서 `npm ci --ignore-scripts` 및 TypeScript 빌드 → 재검사 → `node_modules/`·`dist/` 교체 → 링크 생성 순으로 동작합니다. 빌드 실패 시 기존 설치를 유지합니다.
 
 ### 백업과 복원
 - 변경이 발생하면 `../.opencode-harness-XXXXXX/`(`0700`)에 `changes.json`과 교체 전 원본(`.before`)을 보관합니다. 개인 설정이 포함될 수 있으므로 공개/커밋하지 마세요.
@@ -476,27 +476,20 @@ OpenCode 2.5.1 기본값과 `config/workspace.jsonc`를 합친 결과입니다. 
 
 ### H2 통계 이전 (선택, 1회성)
 1. 이 clone을 쓰는 모든 호스트를 중지하고 `npm run setup`을 완료합니다.
-2. 호스트를 다시 열기 전에 `node scripts/migrate-h2.mjs`를 실행합니다. 대상 DB나 보조 파일이 이미 있으면 중단합니다.
+2. 호스트를 다시 열기 전에 `node scripts/migrate-h2.ts`를 실행합니다. 대상 DB나 보조 파일이 이미 있으면 중단합니다.
 3. `${XDG_DATA_HOME:-$HOME/.local/share}/opencode-harness/harness.db`를 읽기 전용으로 열어 커밋된 `samples`만 새 DB로 복사합니다.
 
 ### 개발 검증
 ```sh
 npm run typecheck
+npm run lint
 npm test
-npm run test:vitest  # Vitest만
-
-# clone 루트에서 Bash로 실행 (설치된 node_modules와 Bun 필요)
-(
-  set -e
-  tmp=$(mktemp -d)
-  trap 'rm -rf -- "$tmp"' EXIT
-  cp -a package.json tsconfig.json src scripts test node_modules "$tmp/"
-  cd "$tmp"
-  node node_modules/typescript/bin/tsc
-  bun --no-install test/bun-smoke.mjs
-)
+npm test -- test/install.test.ts  # 한 파일만
+bun --no-install test/bun-smoke.ts  # Bun 필요
 ```
-- `npm test`는 `test/*.test.js`를 node:test로 실행한 뒤 `test/*.test.ts`를 Vitest로 실행합니다. `npm run test:vitest`는 후자만 실행합니다. Vitest는 개발 의존성이며 `npm run setup`도 빌드 시 개발 의존성을 함께 내려받습니다.
+- `npm test`는 `src/`를 한 번 임시 빌드하고 Vitest로 `test/*.test.ts`를 파일마다 별도 프로세스에서 실행합니다. Vitest는 개발 의존성이며 `npm run setup`도 빌드 시 개발 의존성을 함께 내려받습니다.
+- `npm run typecheck`는 소스와 스크립트, 평가, 테스트까지 검사합니다. `npm run build`는 `src/`만 `dist/`에 출력하므로 실행 중인 호스트의 설치 폴더에서는 실행하지 마세요.
+- `npm run lint`는 파일을 변경하지 않습니다. `npm run format`은 `scripts/`, `eval/*.ts`, `test/`, 루트의 `*.config.ts`만 Biome으로 다시 씁니다. `npm run format:all`은 같은 범위에 `src/`를 더해 검사만 하고 파일을 변경하지 않습니다.
 - 테스트는 임시 빌드·격리된 DB와 테스트용 Git 저장소를 사용하며 설치된 `dist/`를 건드리지 않습니다. 위 Bun 검사는 임시 복사본에서 플러그인 로딩·도구 등록·교훈 ID·빌드 ID·반복 실패 경고·DB 재연결·TUI 조회를 확인합니다.
 - 런타임에 따라 Bun은 `bun:sqlite`, Node 24는 `node:sqlite`를 사용합니다.
 

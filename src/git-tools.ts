@@ -101,7 +101,7 @@ async function compare(state: State, after: Snapshot, before?: Snapshot) {
     if (why) { unknown.push({ path, reason: why }); continue }
     const commit = committed.get(path)
     if (!before || !commit && a?.digest === b?.digest) continue
-    let change
+    let change: string
     if (b) change = b.deleted ? "deleted" : a ? "changed" : "new change"
     else if (commit) change = commit === "D" ? "deleted" : "committed"
     else {
