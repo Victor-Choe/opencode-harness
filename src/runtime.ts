@@ -15,15 +15,41 @@ type State = {
   run?: string
 }
 
-// Only classify standalone checks. A compound command's exit code cannot attest to
-// an individual check, and even exit 0 does not prove an acceptance criterion.
-const check = /^(?:(?:npm run|pnpm(?: run)?|yarn(?: run)?|bun run) (test|build|lint|typecheck)|(?:npm|bun) (test))(?: [\w./:@=-]+)*$/
+// Match the command head, never a runner mentioned in another command's arguments.
+function head(step: string) {
+  const script = /^(?:npm run|pnpm(?: --filter[ =][\w@./][\w@./-]*)?(?: run)?|yarn(?: run)?|bun run) (test|build|lint|typecheck)(?: |$)/.exec(step)
+  if (script) return script[1]
+  if (/^(?:(?:npm|bun|go|\.\/gradlew) test|pytest|(?:pnpm exec |npx )?vitest run)(?: |$)/.test(step)) return "test"
+  if (/^(?:pnpm exec |npx )?biome check(?: |$)/.test(step)) return "lint"
+  if (/^(?:pnpm exec |npx )?tsc (?:[\w./:@=-]+ )*--noEmit(?: |$)/.test(step)) return "typecheck"
+  if (step === "git diff --check") return "diff"
+}
 
-export function checkKind(input: unknown) {
-  const { command, background } = (input ?? {}) as Record<string, unknown>
-  if (background || typeof command !== "string") return
-  const match = check.exec(command.trim())
-  return match?.[1] ?? match?.[2]
+// A recognized activity without a kind can prompt VERIFY but supplies no exit.
+export function validation(input: unknown): { kind?: string } | undefined {
+  const { command, background, workdir } = (input ?? {}) as Record<string, unknown>
+  if (background || typeof command !== "string" || command.length > 8192) return
+  const text = command.replace(/[ \t]+/g, " ").replace(/^ | $/g, "")
+  const steps = text.split(/ ?&& ?/, 17)
+  const first = head(steps[0]!)
+  if (!first) {
+    // Only skip simple setup for the hint, never for evidence or checkout resolution.
+    const parts = text.split(";", 9)
+    for (const part of parts) {
+      const step = part.trim()
+      if (head(step)) return {}
+      if (!/^(?:cd [\w./-]+|export [A-Za-z_]\w*=[\w./:-]+)$/.test(step)) break
+    }
+    return
+  }
+  if (steps.length > 16 || steps.length > 1 && (typeof workdir !== "string" || !workdir.trim())) return {}
+  for (const [index, step] of steps.entries()) {
+    if ((index && !head(step)) || !/^[\w./:@= -]+$/.test(step) ||
+      / (?:--(?:write|fix|apply|update|help|version|dry-run|if-present|ignore-scripts|collect-only|passWithNoTests)|-[hu])(?:[= -]|$)/i.test(step) ||
+      (step.includes("biome check") && / -w(?: |$)/.test(step)) ||
+      / --noEmit false(?: |$)/i.test(step)) return {}
+  }
+  return { kind: steps.length === 1 ? first : "group" }
 }
 
 function excerpts(messages: SessionCompaction["messages"]) {
@@ -135,7 +161,7 @@ export function runtime() {
     }
     if (event.status !== "completed" || event.tool !== "shell" || event.result.metadata?.status !== "completed") return
     const exit = event.result.metadata.exit
-    const kind = checkKind(event.input)
+    const kind = validation(event.input)?.kind
     if (kind && typeof exit === "number" && Number.isSafeInteger(exit)) (row.checks ??= new Map()).set(kind, exit)
   }
 

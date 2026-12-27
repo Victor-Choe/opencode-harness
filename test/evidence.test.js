@@ -57,6 +57,53 @@ async function fixture(t) {
   } }
 }
 
+test("standalone checks and pure && groups report only the observed exit", async t => {
+  const { run, repo, child, parent } = await fixture(t)
+  const commands = [
+    ["test", "npm test -w pkg -- src/a"], ["build", "yarn run build"], ["lint", "bun run lint"],
+    ["test", "pnpm exec vitest run apps/a --reporter=dot"], ["build", "pnpm --filter @org/pkg build"],
+    ["lint", "pnpm exec biome check src/a.ts src/b.ts"], ["typecheck", "npx tsc -p ./app --noEmit"],
+    ["test", "pytest -q tests/a.py::case"], ["test", "go test ./..."], ["test", "./gradlew test --offline"],
+  ]
+  for (const [kind, command] of commands)
+    assert.match(await run(command, "shell", { command, workdir: repo }), new RegExp(`${kind} exit=0 current`), command)
+  const group = { command: "pnpm exec vitest run a && pnpm --filter=@org/b run build && git diff --check", workdir: repo }
+  for (const exit of [0, 7]) {
+    for (const note of [await run(child, "shell", group, undefined, exit), await run(parent)]) {
+      assert.match(note, new RegExp(`group exit=${exit} current`))
+      assert.equal(note.match(/exit=/g).length, 1)
+    }
+  }
+})
+
+test("mixed validation prompts VERIFY without publishing or inferring exits", async t => {
+  const { run, child, parent, repo } = await fixture(t)
+  const prefix = "cd joahae-games; export TMPDIR=/tmp/opencode; "
+  const files = "apps/story-lab/{server.ts,server/access.test.ts,useStory{,.test}.ts,README.md}"
+  const checks = ["pnpm exec vitest run apps/story-lab", "pnpm --filter @joahae/story-lab build",
+    `pnpm exec biome check ${files}`, "git diff --check"]
+  for (const command of [
+    prefix + "pnpm exec biome check --write apps/story-lab/server/access.test.ts; " + checks.join("; "),
+    prefix + checks.join(" && ") + " && git diff -U0 -- apps/story-lab/{README.md,server.ts,useStory{,.test}.ts} | grep '^@@'",
+  ]) {
+    const note = await run(child, "shell", { command, workdir: repo })
+    assert.match(note, /VERIFY:.*workdir.*standalone.*&&/)
+    assert.doesNotMatch(note + await run(child) + await run(parent), /exit=/)
+  }
+  for (const command of [
+    "npm test || true", "npm test; true", "pytest | cat", "pytest && echo ok", "pytest &&", "pytest &",
+    "cd elsewhere; go test ./...", "pytest\ntrue", "npm test $(true)", "go test >log", "pytest # ok",
+    "pnpm exec biome check --write a", "biome check -w a", "npm run lint -- --fix", "pytest && pnpm lint --fix=true",
+    "pnpm --filter build", "npx tsc --noEmitOnError", "pytest " + "a".repeat(8192),
+    Array(17).fill("pytest").join(" && "),
+  ]) assert.doesNotMatch(await run(child, "shell", { command, workdir: repo }), /exit=/, command)
+  for (const command of ["echo 'pytest && npm test'", "please run go test", "pytestish", "echo ok; npm test"])
+    assert.doesNotMatch(await run(child, "shell", { command, workdir: repo }), /VERIFY:|exit=/)
+  assert.doesNotMatch(await run(child, "shell", { command: "pytest && npm test" }), /exit=/)
+  assert.doesNotMatch(await run(child, "shell", { command: "pytest", workdir: repo, background: true }), /exit=/)
+  assert.doesNotMatch(await run(parent), /exit=/)
+})
+
 test("AC1 AC2 AC4 AC9: hand off only within resolved family and repo; no payloads or verdicts", async t => {
   const { run, check, child, parent, sibling, state, hooks, storage, repo, prompt } = await fixture(t)
   await prompt(sibling, `- OUTCOME_TASK: ${child}`)
@@ -104,6 +151,16 @@ test("AC1 AC2: intermediate parent can receive and publish but does not relay a 
   assert.doesNotMatch(await run(parent), /lint exit=/)
   await run(child, "shell", { ...check, command: "bun run build" })
   assert.match(await run("ses_grandchild"), /build exit=0 current/)
+})
+
+test("mixed writes immediately mark the earlier check stale without recording their exit", async t => {
+  const { run, child, parent, repo, path } = await fixture(t)
+  for (const command of ["npm test && sed -i 's/version = 1/version = 2/' index.js", "pnpm exec biome check --write index.js"]) {
+    assert.match(await run(child, "shell", { command: "npm test", workdir: repo }), /test exit=0 current/)
+    const note = await run(child, "shell", { command, workdir: repo }, () => writeFileSync(path, command), 7)
+    assert.match(note, /CHANGE:.*\nCHECK .*test exit=0 stale/)
+    assert.doesNotMatch(note + await run(parent), /exit=7/)
+  }
 })
 
 test("AC3 AC4: dirty bytes, external changes, HEAD, overlapping edits, incomplete state and command exclusions", async t => {

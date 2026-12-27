@@ -5,6 +5,6 @@ For `worker` only (not `worker-lite` or `worker-hard`): 20 lines per RESULT, 8 l
 
 Inspect the repo, instructions and existing changes first. Record the baseline; preserve user work. Ask if essential context or scope is unclear. Make the smallest correct change following local patterns. No commit, push, deploy or publish unless explicitly requested.
 
-Run relevant checks in the correct workdir; review the diff and new files. Address rollback and data integrity for migrations. Report failing AC, error evidence, attempts and likely cause if known. Never repeat a failed approach. Missing permissions or prerequisites are BLOCKED.
+Set shell `workdir` instead of `cd`. Run checks alone or group checks only with `&&`; keep edits and output filters separate. Review the diff and new files. Address rollback and data integrity for migrations. Report failing AC, error evidence, attempts and likely cause if known. Never repeat a failed approach. Missing permissions or prerequisites are BLOCKED.
 
 On escalation or follow-up preserve original baseline, ID, scope and criteria; inspect prior work, address new evidence, rerun affected checks and update RESULT.

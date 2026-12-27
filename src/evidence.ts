@@ -7,7 +7,7 @@ import { permit } from "./git.js"
 import { fingerprint } from "./git-tools.js"
 import { append, remember } from "./guard.js"
 import { validID } from "./outcomes.js"
-import { checkKind } from "./runtime.js"
+import { validation } from "./runtime.js"
 
 type Before = ToolHooks["execute.before"]
 type After = ToolHooks["execute.after"]
@@ -174,7 +174,8 @@ export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSig
     }
     const row = session(e.sessionID)
     if (start && start.session !== row) { starts.delete(call(e)); return }
-    const kind = shell ? checkKind(e.input) : undefined
+    const activity = shell ? validation(e.input) : undefined
+    const kind = activity?.kind
     const meta = e.result.metadata
     const exit = meta?.status === "completed" && !meta.aborted && !meta.interrupted && !meta.killed && !meta.signal
       && typeof meta.exit === "number" && Number.isSafeInteger(meta.exit)
@@ -188,10 +189,11 @@ export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSig
     if (stop.aborted || row !== sessions.get(row.id)) return
     const group = familyAtStart && sessions.get(familyAtStart.id) === familyAtStart ? familyAtStart : undefined
     const notes: string[] = []
-    const phase = kind ? "VERIFY" : changed ? "CHANGE" : lookup ? "EXPLORE" : undefined
+    const phase = kind ? "VERIFY" : changed ? "CHANGE" : activity ? "mixed" : lookup ? "EXPLORE" : undefined
     if (phase && phase !== row.phase) {
       row.phase = phase
-      notes.push(phase === "VERIFY" ? "VERIFY: Compare exit and output with the requirements; keep independent review."
+      notes.push(phase === "mixed" ? "VERIFY: No check exit recorded. Use workdir and standalone checks or checks joined only by &&."
+        : phase === "VERIFY" ? "VERIFY: Compare exit and output with the requirements; keep independent review."
         : phase === "CHANGE" ? "CHANGE: Review the diff and validate affected behavior."
         : "EXPLORE: Narrow the next lookup to a specific unresolved question.")
     }
@@ -216,7 +218,7 @@ export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSig
       : changed ? "CHECK: No current validation observed. Run the affected tests and required checks." : ""
     const scope = id || digest(e.input)
     const signature = digest(notice)
-    if (notice && row.notices.get(scope) !== signature) {
+    if (phase !== "mixed" && notice && row.notices.get(scope) !== signature) {
       remember(row.notices, scope, signature)
       notes.push(notice)
     }
