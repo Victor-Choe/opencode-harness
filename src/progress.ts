@@ -79,7 +79,7 @@ export function incrementalContext(root?: string, directory?: string) {
     if (!root || !directory || event.codemode || event.tool !== "read") return
     const path = (event.input as { path?: unknown } | null)?.path
     if (typeof path !== "string") return
-    let stamp
+    let stamp: string
     try {
       const file = resolve(directory, path)
       if (relative(root, file).startsWith("..") || realpathSync(file) !== file) return

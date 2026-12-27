@@ -1,46 +1,76 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, writeFileSync } from "node:fs"
+import {
+  existsSync,
+  mkdirSync,
+  mkdtempSync,
+  readFileSync,
+  renameSync,
+  rmSync,
+  statSync,
+  symlinkSync,
+  writeFileSync,
+} from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { test } from "node:test"
-import { pathToFileURL } from "node:url"
-import { build } from "./fixture.mjs"
+import { test, type TestContext } from "vitest"
+import type { Assert, Context } from "../src/git.js"
+import { build } from "./fixture.ts"
 
-const { worktreeTool } = await import(pathToFileURL(join(build, "worktree.js")))
-const ctx = { sessionID: "ses_test", agent: "lead", id: "tool", messageID: "msg" }
-const repo = "apps/repo", id = "fix-1", path = `.agent/worktrees/${repo}--${id}`
+const { worktreeTool }: typeof import("../src/worktree.js") = await import(join(build, "worktree.js"))
+const ctx: Context = { sessionID: "ses_test", agent: "lead", id: "tool", messageID: "msg" }
+const repo = "apps/repo",
+  id = "fix-1",
+  path = `.agent/worktrees/${repo}--${id}`
 
 // >8 MiB of git status --ignored output, still quick to create and clean up.
-function hugeIgnored(dir) {
+function hugeIgnored(dir: string) {
   const nested = join(dir, "ignored", "d".repeat(200), "d".repeat(200), "d".repeat(200))
-  const name = "f".repeat(200), leaves = []
+  const name = "f".repeat(200),
+    leaves: string[] = []
   for (let i = 0; i < 20; i++) {
     const leaf = join(nested, String(i).padStart(2, "0"))
     mkdirSync(leaf, { recursive: true })
     leaves.push(leaf)
   }
-  for (let i = 0; i < 12000; i++)
-    writeFileSync(join(leaves[i % leaves.length], name + String(i).padStart(5, "0")), "")
+  for (let i = 0; i < 12000; i++) {
+    const leaf = leaves[i % leaves.length]
+    if (!leaf) throw new Error("Missing ignored directory")
+    writeFileSync(join(leaf, name + String(i).padStart(5, "0")), "")
+  }
 }
 
-function setup(t) {
+function setup(t: TestContext) {
   const base = join(tmpdir(), "opencode")
   mkdirSync(base, { recursive: true })
   const root = mkdtempSync(join(base, "h578-2-wt-"))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  const main = join(root, repo), tree = join(root, path)
+  t.onTestFinished(() => rmSync(root, { recursive: true, force: true }))
+  const main = join(root, repo),
+    tree = join(root, path)
   const env = { HOME: root, PATH: process.env.PATH, GIT_CONFIG_NOSYSTEM: "1" }
-  const git = (cwd, ...args) => execFileSync("git", ["-c", "user.name=test", "-c", "user.email=test@example.invalid",
-    "-c", "core.hooksPath=/dev/null", ...args], { cwd, env, encoding: "utf8" }).trim()
+  const git = (cwd: string, ...args: string[]) =>
+    execFileSync(
+      "git",
+      ["-c", "user.name=test", "-c", "user.email=test@example.invalid", "-c", "core.hooksPath=/dev/null", ...args],
+      { cwd, env, encoding: "utf8" },
+    ).trim()
   git(root, "init", "-b", "main", "-q", repo)
   writeFileSync(join(main, "original"), "main")
   writeFileSync(join(main, ".gitignore"), "ignored/\n")
   git(main, "add", ".")
   git(main, "commit", "-qm", "base")
-  const requests = []
-  const call = async (action, input = {}, permit = async request => { requests.push(request) }) => {
-    const result = await worktreeTool(root, permit).execute({ action, repo, ...action === "list" ? {} : { id }, ...input }, ctx)
+  const requests: Parameters<Assert>[0][] = []
+  const call = async (
+    action: string,
+    input: Record<string, unknown> = {},
+    permit: Assert = async request => {
+      requests.push(request)
+    },
+  ) => {
+    const result = await worktreeTool(root, permit).execute(
+      { action, repo, ...(action === "list" ? {} : { id }), ...input },
+      ctx,
+    )
     return JSON.parse(result.content)
   }
   return { root, main, tree, call, git, requests }
@@ -56,12 +86,21 @@ test("nested worktree lifecycle, exact permissions, no hooks or inherited Git co
   const before = statSync(mainIndex).mtimeMs
   const original = process.env.GIT_DIR
   process.env.GIT_DIR = join(root, "bogus-git-dir")
-  t.after(() => { if (original === undefined) delete process.env.GIT_DIR; else process.env.GIT_DIR = original })
+  t.onTestFinished(() => {
+    if (original === undefined) delete process.env.GIT_DIR
+    else process.env.GIT_DIR = original
+  })
   const created = await call("create")
   assert.equal(created.path, path)
   assert.equal(created.workdir, tree)
-  assert.match(created.handoff, /absolute workdir.*sessions at workspace root.*limit writes to workdir.*\.agent and \.review are shared/)
-  assert.match(created.handoff, /Static checks only.*No services, installs, migrations, secrets, dependency copying or native worktree tools/)
+  assert.match(
+    created.handoff,
+    /absolute workdir.*sessions at workspace root.*limit writes to workdir.*\.agent and \.review are shared/,
+  )
+  assert.match(
+    created.handoff,
+    /Static checks only.*No services, installs, migrations, secrets, dependency copying or native worktree tools/,
+  )
   assert.match(created.handoff, /Commit here only if the user agreed/)
   assert.equal(created.branch, "harness/fix-1")
   assert.equal(created.base, head)
@@ -69,8 +108,14 @@ test("nested worktree lifecycle, exact permissions, no hooks or inherited Git co
   assert.equal(created.commits, 0)
   assert.equal(statSync(mainIndex).mtimeMs, before)
   assert.equal(requests.length, 1)
-  assert.deepEqual(requests[0], { sessionID: ctx.sessionID, agent: ctx.agent, action: "harness_worktree",
-    resources: [`create ${tree}`], save: [], source: { type: "tool", id: ctx.id, messageID: ctx.messageID } })
+  assert.deepEqual(requests[0], {
+    sessionID: ctx.sessionID,
+    agent: ctx.agent,
+    action: "harness_worktree",
+    resources: [`create ${tree}`],
+    save: [],
+    source: { type: "tool", id: ctx.id, messageID: ctx.messageID },
+  })
   assert.deepEqual((await call("list")).worktrees, [{ path, branch: created.branch, head, locked: true }])
   writeFileSync(join(tree, "original"), "change")
   assert.equal((await call("check")).dirty, 1)
@@ -89,8 +134,8 @@ test("nested worktree lifecycle, exact permissions, no hooks or inherited Git co
   git(main, "merge", "--ff-only", "-q", created.branch)
   assert.equal((await call("check")).contained, true)
   assert.deepEqual(await call("remove"), { removed: path, deleted: created.branch })
-  assert.deepEqual(requests.at(-1).resources, [`remove ${tree}`])
-  assert.deepEqual(requests.at(-1).save, [])
+  assert.deepEqual(requests.at(-1)?.resources, [`remove ${tree}`])
+  assert.deepEqual(requests.at(-1)?.save, [])
   assert.equal(existsSync(tree), false)
   assert.equal(git(main, "branch", "--list", created.branch), "")
   assert.equal(existsSync(hook), false)
@@ -117,9 +162,21 @@ test("rejects traversal, flags, wrong checkout, links, empty repos and occupied 
   symlinkSync(join(root, "apps"), join(root, "alias"))
   git(root, "init", "-q", "unborn")
   for (const input of [
-    ...[".", "", "..", "apps/../apps/repo", "/tmp", "--git-dir", "apps/-flag", "alias/repo", "unborn", `${repo}/sub`].map(repo => ({ repo })),
+    ...[
+      ".",
+      "",
+      "..",
+      "apps/../apps/repo",
+      "/tmp",
+      "--git-dir",
+      "apps/-flag",
+      "alias/repo",
+      "unborn",
+      `${repo}/sub`,
+    ].map(repo => ({ repo })),
     ...["..", "../escape", "A", "--force", "a b", "a--b", "a/b", "x".repeat(49)].map(id => ({ id })),
-  ]) await assert.rejects(call("create", input), /Invalid|Missing|No HEAD/)
+  ])
+    await assert.rejects(call("create", input), /Invalid|Missing|No HEAD/)
   symlinkSync(main, join(root, ".agent"))
   await assert.rejects(call("create"), /linked/)
   rmSync(join(root, ".agent"))
@@ -136,7 +193,10 @@ test("rejects traversal, flags, wrong checkout, links, empty repos and occupied 
 
 test("tracked, untracked and in-progress state block create and remove; ignored files block removal", async t => {
   const { main, tree, call, git } = setup(t)
-  for (const [dir, action] of [[main, "create"], [tree, "remove"]]) {
+  for (const [dir, action] of [
+    [main, "create"],
+    [tree, "remove"],
+  ] as const) {
     writeFileSync(join(dir, "original"), "dirty")
     await assert.rejects(call(action), /1 tracked/)
     writeFileSync(join(dir, "original"), "main")
@@ -187,15 +247,25 @@ test("foreign locks, branch mismatches, moved and symlinked checkouts are never 
 test("rejection propagates unchanged; approval does not race a new change into removal", async t => {
   const { root, main, tree, call, git } = setup(t)
   const reject = new Error("permission denied")
-  const denied = async () => { throw reject }
+  const denied = async () => {
+    throw reject
+  }
   await assert.rejects(call("create", {}, denied), error => error === reject)
   assert.equal(existsSync(join(root, ".agent")), false)
   assert.equal(git(main, "branch", "--list", "harness/*"), "")
-  await assert.rejects(call("create", {}, async () => git(main, "commit", "--allow-empty", "-qm", "moved")), /HEAD changed/)
+  await assert.rejects(
+    call("create", {}, async () => {
+      git(main, "commit", "--allow-empty", "-qm", "moved")
+    }),
+    /HEAD changed/,
+  )
   await call("create")
   const registration = git(main, "worktree", "list", "--porcelain")
   await assert.rejects(call("remove", {}, denied), error => error === reject)
-  await assert.rejects(call("remove", {}, async () => writeFileSync(join(tree, "saved"), "new")), /untracked/)
+  await assert.rejects(
+    call("remove", {}, async () => writeFileSync(join(tree, "saved"), "new")),
+    /untracked/,
+  )
   assert.equal(git(main, "worktree", "list", "--porcelain"), registration)
   assert.equal(readFileSync(join(tree, "saved"), "utf8"), "new")
 })
@@ -218,11 +288,17 @@ test("failed removal re-locks; post-removal branch failure reports the retained 
   await call("create")
   const original = process.env.PATH
   const shim = join(root, "git")
-  function fail(command) {
-    writeFileSync(shim, `#!/bin/sh\ncase " $* " in *" ${command} "*) exit 42;; esac\nPATH="${original}" exec git "$@"\n`, { mode: 0o700 })
+  function fail(command: string) {
+    writeFileSync(
+      shim,
+      `#!/bin/sh\ncase " $* " in *" ${command} "*) exit 42;; esac\nPATH="${original}" exec git "$@"\n`,
+      { mode: 0o700 },
+    )
   }
   process.env.PATH = `${root}:${original}`
-  t.after(() => { process.env.PATH = original })
+  t.onTestFinished(() => {
+    process.env.PATH = original
+  })
   fail("worktree remove")
   await assert.rejects(call("remove"), /re-locked/)
   assert.equal((await call("check")).path, path)
@@ -257,7 +333,9 @@ test("worktree changes after approval and before removal are refused with the or
   const { base } = await call("create")
   const original = process.env.PATH
   const shim = join(root, "git")
-  writeFileSync(shim, `#!/bin/sh
+  writeFileSync(
+    shim,
+    `#!/bin/sh
 case " $* " in
   *" worktree unlock "*)
     PATH="${original}" git "$@" || exit $?
@@ -266,9 +344,13 @@ case " $* " in
     exit 0;;
 esac
 PATH="${original}" exec git "$@"
-`, { mode: 0o700 })
+`,
+    { mode: 0o700 },
+  )
   process.env.PATH = `${root}:${original}`
-  t.after(() => { process.env.PATH = original })
+  t.onTestFinished(() => {
+    process.env.PATH = original
+  })
   await assert.rejects(call("remove"), /changed before removal/)
   assert.equal(readFileSync(join(tree, "ignored/late"), "utf8"), "keep")
   const registration = git(main, "worktree", "list", "--porcelain")

@@ -190,7 +190,7 @@ export async function discover(root: string, end: number) {
       }
       const dir = opendirSync(cwd)
       try {
-        for (let d; (d = dir.readSync());) {
+        for (let d = dir.readSync(); d; d = dir.readSync()) {
           if (++entries >= 100_000) { limits.add("entries"); break }
           if (Date.now() >= end) { limits.add("time"); break }
           if (!d.isDirectory() || excluded.has(d.name)) continue
@@ -218,7 +218,7 @@ export async function status({ repo, cwd, admin, git }: Checkout, renames = true
   // `update-index --split-index` need not set core.splitIndex.
   const dir = opendirSync(admin)
   try {
-    for (let i = 0, d; (d = dir.readSync()); i++) {
+    for (let i = 0, d = dir.readSync(); d; i++, d = dir.readSync()) {
       if (i >= 4096) throw new Skip("Git directory entry limit")
       if (d.name.startsWith("sharedindex.")) throw new Skip("split index")
     }

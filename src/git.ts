@@ -19,6 +19,7 @@ export function refuse(reason: string, step: string): never {
 
 export function relativePath(path: unknown): asserts path is string {
   if (typeof path !== "string" || path.length > 512 || path.includes("\\")
+    // biome-ignore lint/suspicious/noControlCharactersInRegex: Reject control characters in paths.
     || /[\x00-\x1f\x7f:*?]/.test(path) || path.split("/").some(p => !p || p === "." || p === ".." || p.startsWith("-")))
     refuse("Invalid path", "Use a workspace-relative path without flags or traversal")
 }

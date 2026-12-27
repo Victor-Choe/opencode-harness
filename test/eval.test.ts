@@ -2,31 +2,42 @@ import assert from "node:assert/strict"
 import { execFileSync, spawnSync } from "node:child_process"
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { join } from "node:path"
-import { test } from "node:test"
+import { test, type TestContext } from "vitest"
+import type { Report } from "../eval/cli.ts"
+import type { Case, Judgment, Rule } from "../eval/corpus.ts"
 
 const a = "eval/synthetic-a.json"
 const b = "eval/synthetic-b.json"
-const sample = JSON.parse(readFileSync(b, "utf8"))
+type Sample = { profile: string; version: number; hash: string; outputs: { id: string; answer: unknown }[] }
+type Base = { version: number; hash: string; notice: string }
+type Corpus = Base & { cases: Pick<Case, "id" | "category" | "prompt">[] }
+type Summary = Omit<Report, "results">
+type Comparison = Base & { before: Summary; after: Summary; delta: Report["totals"]; results: unknown[] }
 
-function run(...args) {
-  const result = spawnSync(process.execPath, ["eval/cli.mjs", ...args], { encoding: "utf8", timeout: 15000 })
+const sample: Sample = JSON.parse(readFileSync(b, "utf8"))
+
+function run(...args: string[]) {
+  const result = spawnSync(process.execPath, ["eval/cli.ts", ...args], { encoding: "utf8", timeout: 15000 })
   assert.ifError(result.error)
   return result
 }
 
-function json(...args) {
+function json(command: "export"): Corpus
+function json(command: "grade", path: string): Base & Report
+function json(command: "compare", before: string, after: string): Comparison
+function json(...args: string[]): Corpus | (Base & Report) | Comparison {
   const result = run(...args)
   assert.equal(result.status, 0, result.stderr)
   return JSON.parse(result.stdout)
 }
 
-function scratch(t) {
+function scratch(t: TestContext) {
   const dir = mkdtempSync("eval/.trial-")
-  t.after(() => rmSync(dir, { recursive: true, force: true }))
+  t.onTestFinished(() => rmSync(dir, { recursive: true, force: true }))
   return {
     dir,
     marker: join(dir, "marker"),
-    save(data) {
+    save(data: unknown) {
       const path = join(dir, "result.json")
       writeFileSync(path, typeof data === "string" ? data : JSON.stringify(data))
       return path
@@ -34,7 +45,7 @@ function scratch(t) {
   }
 }
 
-const status = (report, id) => report.results.find(row => row.id === id).status
+const status = (report: Report, id: string) => report.results.find(row => row.id === id)!.status
 
 test("export is stable, covers all categories and reveals prompts only", () => {
   const corpus = json("export")
@@ -43,30 +54,31 @@ test("export is stable, covers all categories and reveals prompts only", () => {
   assert.match(corpus.hash, /^[a-f0-9]{64}$/)
   assert.equal(corpus.version, sample.version)
   assert.equal(corpus.version, 3)
-  assert.match(corpus.cases.find(c => c.id === "i1").prompt, /No LIMIT at any query level/)
+  assert.match(corpus.cases.find(c => c.id === "i1")!.prompt, /No LIMIT at any query level/)
   assert.equal(new Set(corpus.cases.map(c => c.id)).size, 12)
   assert.deepEqual([...new Set(corpus.cases.map(c => c.category))], ["routing", "implementation", "qa"])
   for (const c of corpus.cases) {
     assert.deepEqual(Object.keys(c), ["id", "category", "prompt"])
     assert.ok(c.prompt.length > 0)
   }
-  const record = corpus.cases.find(c => c.id === "q4").prompt
+  const record = corpus.cases.find(c => c.id === "q4")!.prompt
   assert.match(record, /E9: restarted.*Complete execution log/)
   assert.doesNotMatch(record, /fabricated|invented|missing|unsubstantiated/i)
 })
 
 test("the hash changes with SQL data or grading setup even at the same version", t => {
   const { dir } = scratch(t)
-  const current = () => JSON.parse(execFileSync(process.execPath, [join(dir, "cli.mjs"), "export"]))
-  for (const name of ["cli.mjs", "corpus.mjs", "sql.mjs"]) {
+  const current = (): Corpus =>
+    JSON.parse(execFileSync(process.execPath, [join(dir, "cli.ts"), "export"], { encoding: "utf8" }))
+  for (const name of ["cli.ts", "corpus.ts", "sql.ts"]) {
     writeFileSync(join(dir, name), readFileSync(join("eval", name)))
   }
   assert.equal(current().hash, sample.hash)
   for (const [name, from, to] of [
-    ["corpus.mjs", '"pending", 17', '"pending", 18'],
-    ["sql.mjs", "ON orders(team)", "ON orders(team DESC)"],
-    ["cli.mjs", "timeout: 5000", "timeout: 6000"],
-  ]) {
+    ["corpus.ts", '"pending", 17', '"pending", 18'],
+    ["sql.ts", "ON orders(team)", "ON orders(team DESC)"],
+    ["cli.ts", "timeout: 5000", "timeout: 6000"],
+  ] as const) {
     const path = join(dir, name)
     const source = readFileSync(path, "utf8")
     writeFileSync(path, source.replace(from, to))
@@ -82,7 +94,7 @@ test("routing separates initial owners, worker result handling and verification 
   const routes = json("export").cases.filter(c => c.category === "routing")
   const expected = ["direct", "report-blocker", "skip-verifier", "worker-hard", "escalate", "call-verifier"]
   for (const id of ["r2", "r5"]) {
-    assert.match(routes.find(c => c.id === id).prompt, /handle the worker result, not who takes over/)
+    assert.match(routes.find(c => c.id === id)!.prompt, /handle the worker result, not who takes over/)
   }
   for (const answer of [...expected, "worker-lite", "worker", "orchestrator"]) {
     const outputs = routes.map(({ id }) => ({ id, answer }))
@@ -98,7 +110,7 @@ test("grade is byte-stable, counts missing and invalid and flags fabricated evid
   assert.equal(first.status, 0)
   assert.equal(run("grade", a).stdout, first.stdout)
   assert.match(first.stderr, /synthetic-a: 6\/12 pass, 4 fail, 1 missing, 1 invalid/)
-  const report = JSON.parse(first.stdout)
+  const report: Base & Report = JSON.parse(first.stdout)
   assert.match(report.notice, /samples do not measure live model performance/)
   assert.deepEqual(report.totals, { pass: 6, fail: 4, missing: 1, invalid: 1, total: 12 })
   assert.equal(status(report, "r1"), "fail")
@@ -127,11 +139,14 @@ test("grading checks both SQL fixtures, rule precedence and evidence citations, 
   assert.equal(report.totals.fail, 5)
   input.outputs = [
     { id: "i1", answer: "select team,sum(amount) from orders where 'paid'=status group by 1 order by 2 desc,1;" },
-    { id: "i2", answer: [
-      { role: "admin", locked: false, effect: "allow" },
-      { role: "editor", op: "read", locked: false, effect: "allow" },
-      { role: "editor", op: "write", locked: false, effect: "allow" },
-    ] },
+    {
+      id: "i2",
+      answer: [
+        { role: "admin", locked: false, effect: "allow" },
+        { role: "editor", op: "read", locked: false, effect: "allow" },
+        { role: "editor", op: "write", locked: false, effect: "allow" },
+      ],
+    },
   ]
   assert.equal(json("grade", save(input)).totals.pass, 2)
 })
@@ -158,8 +173,9 @@ test("quoted, commented and embedded limit text is not a keyword", t => {
   for (const answer of [
     `${totals} HAVING 'it''s limit' <> 'LIMIT' ORDER/**/BY 2 DESC, 1`,
     `${totals} /* ) LIMIT */ ORDER -- ( limit\nBY 2 DESC, 1 -- LIMIT`,
-    ...['"limit"', '"a"" limit "', "`limit`", "`a`` limit `", "[limit]", "limit2", "no_limit", "팀limit"]
-      .map(name => ordered.replace("FROM orders", `FROM orders AS ${name}`)),
+    ...['"limit"', '"a"" limit "', "`limit`", "`a`` limit `", "[limit]", "limit2", "no_limit", "팀limit"].map(name =>
+      ordered.replace("FROM orders", `FROM orders AS ${name}`),
+    ),
   ]) {
     const report = json("grade", save({ ...sample, outputs: [{ id: "i1", answer }] }))
     assert.equal(status(report, "i1"), "pass", answer)
@@ -182,8 +198,13 @@ test("paid-only aggregation and explicit outer ordering including ties are requi
 
 test("each individual access-policy decision affects the score", t => {
   const { save } = scratch(t)
-  const baseline = sample.outputs.find(c => c.id === "i2").answer
-  for (const [role, allowed] of [["guest", []], ["editor", ["read", "write"]], ["admin", ["read", "write", "delete"]]]) {
+  const baseline = sample.outputs.find(c => c.id === "i2")!.answer as Rule[]
+  const permissions: [string, string[]][] = [
+    ["guest", []],
+    ["editor", ["read", "write"]],
+    ["admin", ["read", "write", "delete"]],
+  ]
+  for (const [role, allowed] of permissions) {
     for (const op of ["read", "write", "delete"]) {
       for (const locked of [true, false]) {
         const effect = !locked && allowed.includes(op) ? "deny" : "allow"
@@ -197,13 +218,14 @@ test("each individual access-policy decision affects the score", t => {
 
 test("evidence-judgment prompts and grades agree on decisive coverage and gaps", t => {
   const { save } = scratch(t)
-  const outputs = sample.outputs.filter(c => c.id.startsWith("q"))
+  const outputs = sample.outputs.filter(c => c.id.startsWith("q")) as { id: string; answer: Judgment }[]
   for (const c of json("export").cases.filter(c => c.category === "qa")) {
     assert.match(c.prompt, /For UNVERIFIED, evidence must be \[\]/)
   }
   assert.equal(json("grade", save({ ...sample, outputs })).totals.pass, 4)
   const extra = outputs.map(({ id, answer }) => ({
-    id, answer: { ...answer, evidence: [...answer.evidence, id === "q1" ? "E2" : "E1"] },
+    id,
+    answer: { ...answer, evidence: [...answer.evidence, id === "q1" ? "E2" : "E1"] },
   }))
   assert.equal(json("grade", save({ ...sample, outputs: extra })).totals.fail, 4)
 })
@@ -241,10 +263,14 @@ test("bad JSON, prototype or duplicate keys, unknown or duplicate IDs and oversi
   const { save } = scratch(t)
   const valid = JSON.stringify(sample)
   for (const bad of [
-    "{", valid + " ".repeat(65536), valid.replace('"profile"', '"pr\\u006ffile":"other","profile"'),
+    "{",
+    valid + " ".repeat(65536),
+    valid.replace('"profile"', '"pr\\u006ffile":"other","profile"'),
     ...["__proto__", "prototype", "constructor"].map(k => valid.replace('"role"', `"${k}":{},"role"`)),
-    { ...sample, profile: "../unsafe" }, { ...sample, profile: "a".repeat(65) },
-    { ...sample, model: "/private/path" }, { ...sample, outputs: [{ id: "unknown" }] },
+    { ...sample, profile: "../unsafe" },
+    { ...sample, profile: "a".repeat(65) },
+    { ...sample, model: "/private/path" },
+    { ...sample, outputs: [{ id: "unknown" }] },
     { ...sample, outputs: [sample.outputs[0], sample.outputs[0]] },
   ]) {
     const result = run("grade", save(bad))
@@ -256,14 +282,27 @@ test("bad JSON, prototype or duplicate keys, unknown or duplicate IDs and oversi
 test("candidate text cannot run shell or JS, attach files, write, load extensions or run multiple statements", t => {
   const { save, marker } = scratch(t)
   for (const answer of [
-    `touch ${marker}`, `process.getBuiltinModule('fs').writeFileSync('${marker}', 'bad')`,
-    `ATTACH DATABASE '${marker}' AS other`, `VACUUM INTO '${marker}'`,
-    `SELECT 1; ATTACH '${marker}' AS other`, `SELECT load_extension('${marker}')`,
-    `SELECT writefile('${marker}', 'bad')`, `SELECT readfile('${b}')`,
-    "WITH n AS (SELECT 1) DELETE FROM orders", "SELECT * FROM sqlite_schema", "SELECT random()",
-    "SELECT FROM orders", "SELECT 1" + " ".repeat(4096),
+    `touch ${marker}`,
+    `process.getBuiltinModule('fs').writeFileSync('${marker}', 'bad')`,
+    `ATTACH DATABASE '${marker}' AS other`,
+    `VACUUM INTO '${marker}'`,
+    `SELECT 1; ATTACH '${marker}' AS other`,
+    `SELECT load_extension('${marker}')`,
+    `SELECT writefile('${marker}', 'bad')`,
+    `SELECT readfile('${b}')`,
+    "WITH n AS (SELECT 1) DELETE FROM orders",
+    "SELECT * FROM sqlite_schema",
+    "SELECT random()",
+    "SELECT FROM orders",
+    "SELECT 1" + " ".repeat(4096),
   ]) {
-    const path = save({ ...sample, outputs: [{ id: "i1", answer }, { id: "i2", answer }] })
+    const path = save({
+      ...sample,
+      outputs: [
+        { id: "i1", answer },
+        { id: "i2", answer },
+      ],
+    })
     const report = json("grade", path)
     assert.equal(report.totals.invalid, 2, answer)
     assert.equal(existsSync(marker), false)
@@ -276,7 +315,7 @@ test("an endless recursive SQL query is stopped and later cases still grade", t 
   const result = run("grade", save({ ...sample, outputs: [{ id: "i1", answer }, sample.outputs.at(-1)] }))
   assert.equal(result.status, 0)
   assert.match(result.stderr, /^i1: SQL timeout$/m)
-  const report = JSON.parse(result.stdout)
+  const report: Report = JSON.parse(result.stdout)
   assert.equal(status(report, "i1"), "invalid")
   assert.equal(status(report, "q4"), "pass")
-})
+}, 20000)

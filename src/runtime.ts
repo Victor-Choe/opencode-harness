@@ -162,7 +162,10 @@ export function runtime() {
     if (event.status !== "completed" || event.tool !== "shell" || event.result.metadata?.status !== "completed") return
     const exit = event.result.metadata.exit
     const kind = validation(event.input)?.kind
-    if (kind && typeof exit === "number" && Number.isSafeInteger(exit)) (row.checks ??= new Map()).set(kind, exit)
+    if (kind && typeof exit === "number" && Number.isSafeInteger(exit)) {
+      row.checks ??= new Map()
+      row.checks.set(kind, exit)
+    }
   }
 
   function start(key: string, run: string) {

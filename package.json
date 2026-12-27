@@ -10,21 +10,24 @@
     "./rpc": "./dist/rpc.js"
   },
   "scripts": {
-    "check:setup": "node scripts/install.mjs --check",
-    "setup": "node scripts/install.mjs --apply",
+    "check:setup": "node scripts/install.ts --check",
+    "setup": "node scripts/install.ts --apply",
     "setup:all": "npm run setup && npm run setup:tools",
-    "setup:tools": "node scripts/tools.mjs --apply",
-    "check:tools": "node scripts/tools.mjs --check",
+    "setup:tools": "node scripts/tools.ts --apply",
+    "check:tools": "node scripts/tools.ts --check",
     "build": "tsc",
-    "typecheck": "tsc --noEmit",
-    "test": "node test/run.mjs && npm run test:vitest",
-    "test:vitest": "vitest run test/*.test.ts --no-cache",
-    "eval": "node eval/cli.mjs"
+    "typecheck": "tsc -p tsconfig.check.json",
+    "lint": "biome lint src scripts eval test vitest.config.ts",
+    "format": "biome format --write scripts eval/*.ts test *.config.ts",
+    "format:all": "biome format src scripts eval/*.ts test *.config.ts",
+    "test": "vitest run --no-cache --configLoader native",
+    "eval": "node eval/cli.ts"
   },
   "dependencies": {
     "@opencode/plugin": "2.5.1"
   },
   "devDependencies": {
+    "@biomejs/biome": "^2.6.12",
     "@opencode/client": "2.5.1",
     "@types/node": "^24.0.0",
     "jsonc-parser": "3.3.1",
