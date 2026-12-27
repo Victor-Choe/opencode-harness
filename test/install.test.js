@@ -309,11 +309,40 @@ test("effective workspace permissions protect env reads and bound worker-lite op
   assert.equal(effect("lead", "edit", "src/main.ts"), "allow")
 })
 
+test("only ordinary worker filters specialist tools and skills while retaining coding workflows", t => {
+  const { effect, prompt } = effectiveWorkspace(t)
+  for (const id of ["worker", "worker-hard", "lead", "solo"]) {
+    const expected = id === "worker" ? "deny" : "allow"
+    for (const action of ["blender_look", "runpod_list-pods"])
+      assert.equal(effect(id, action, "*"), expected, `${id}: ${action}`)
+    for (const skill of ["cloudflare:cloudflare", "cloudflare:wrangler", "gemma-trainer", "haru-pose",
+      "morning", "import-memory", "docs", "docx", "pptx", "xlsx", "pdf"])
+      assert.equal(effect(id, "skill", skill), expected, `${id}: ${skill}`)
+  }
+  for (const action of ["execute", "webfetch", "websearch", "playwright_browser_snapshot", "mobile_list_available_devices"])
+    assert.equal(effect("worker", action, "*"), "allow", action)
+  for (const skill of ["frontend-design", "impeccable", "vercel-react-native-skills", "opencode", "browse:browse", "chrome-browser", "built-in-browser"])
+    assert.equal(effect("worker", "skill", skill), "allow", skill)
+  for (const id of ["lead", "orchestrator"])
+    assert.match(prompt(id), /worker-hard: direct TASK.*Runpod, Blender, Cloudflare.*Lead or solo/)
+})
+
+test("runtime detects the shared style marker in every assembled role prompt", async t => {
+  const { agents, prompt } = effectiveWorkspace(t)
+  const { runtime } = await import(pathToFileURL(join(build, "runtime.js")))
+  for (const [id, agent] of Object.entries(agents)) {
+    if (!agent.system) continue
+    const diagnostics = runtime()
+    diagnostics.context({ system: [{ type: "text", text: prompt(id) }], messages: [] })
+    assert.match(diagnostics.report(), /공통 지침 표식 있음 1 · 없음 0/, id)
+  }
+})
+
 test("installed roles have soft context budgets without sacrificing evidence or required review", t => {
   const { agents, prompt } = effectiveWorkspace(t)
   const budgets = {
-    lead: /Each delegation carries what the assignee needs to start without asking/,
-    orchestrator: /Child briefs carry what the owner needs to start without asking.*integrated RESULT carries what the parent needs to accept the work/,
+    lead: /New briefs must suffice to start: facts, limits, observable outcomes and artifact paths/,
+    orchestrator: /New briefs must suffice to start: facts, limits, observable outcomes and artifact paths/,
     scout: /Budget: 60 lines per read, 15 steps/,
     reviewer: /Budget: as many lines as each finding's failing scenario, impact and fix need; report all material findings/,
     "worker-lite": /Budget: 8 log lines per check in RESULT, 15 steps/,
@@ -323,6 +352,8 @@ test("installed roles have soft context budgets without sacrificing evidence or 
   for (const [id, budget] of Object.entries(budgets)) {
     const system = prompt(id)
     assert.match(system, budget, id)
+    assert.match(system, /No speculative fixes.*\n.*simple work together without a formal plan/)
+    assert.match(system, /not repeated recaps.*\n.*low-risk handoffs.*required item/)
     assert.match(system, /Budgets are soft; configured `steps` and permissions are enforced.*targeted ranges on demand/, id)
     assert.match(system, /Even over budget, never omit AC status or evidence.*exact errors needed for diagnosis.*safety and scope.*failures.*verification gaps.*reads needed for correctness/, id)
     assert.match(system, /Never truncate blindly.*omissions and full output location/, id)
@@ -346,6 +377,10 @@ test("installed roles have soft context budgets without sacrificing evidence or 
     assert.match(prompt(id), /Only PASS satisfies required review/)
   }
   assert.match(prompt("reviewer"), /Never approve unseen changes/)
+  assert.match(prompt("reviewer"), /Start with the scoped diff.*then use read\/grep for relevant sections.*Expand reads as needed/)
+  assert.match(prompt("reviewer"), /Shell only for exact Git fallbacks, never searches or tests/)
+  assert.match(prompt("reviewer"), /re-review inspect only the delta against the same baseline.*Expand only for new risks from that delta/)
+  assert.match(prompt("orchestrator"), /Return one RESULT.*PLAN path.*OWNERS.*verification evidence per task.*REVIEW verdict or exemption reason.*blockers with decision evidence/)
 })
 
 test("installation leaves local knowledge intact and prompts point to it only on demand", t => {

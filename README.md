@@ -108,7 +108,7 @@ npm run setup:all
 
 ### 작업 단계와 검사 근거
 
-- 직접 조회(`EXPLORE`), 편집·셸 변경(`CHANGE`), 검사(`VERIFY`)로 단계가 바뀌면 완료된 도구 결과 끝에 다음 확인 사항을 붙입니다. 편집 후에는 확인된 검사가 없거나 이전 검사가 오래됐을 때 필요한 조치를 알립니다. 같은 상태의 안내는 매번 반복하지 않으며 과거 메시지나 시스템 지침에 옮겨 붙이지 않습니다.
+- 직접 조회(`EXPLORE`), 편집·셸 변경(`CHANGE`), 검사(`VERIFY`) 단계가 바뀌면 완료된 도구 결과 끝에 확인 사항을 붙입니다. 같은 대상의 `CHECK` 안내는 관측 내용이 달라질 때만 다시 표시합니다. 저장소 밖의 워크스페이스 `.agent/plans/` 편집으로 확인되면 검사 미관측 안내를 생략합니다. 과거 메시지나 시스템 지침에는 안내를 붙이지 않습니다.
 - `CHECK`는 검사 종류와 관측한 종료 코드입니다. npm·pnpm·yarn·bun의 `test`·`build`·`lint`·`typecheck` 스크립트(`pnpm --filter @org/pkg build` 등), `pnpm exec vitest run`, `pnpm exec biome check`, `npx tsc --noEmit`, `pytest`, `go test`, `./gradlew test`, `git diff --check` 등을 인식합니다.
 - 단독 실행하거나 셸 `workdir`를 명시하고 검사만 `&&`로 연결하세요. 후자는 `group` 하나로 기록하며 실패 시 어느 단계까지 실행됐는지 추정하지 않습니다. `cd …; export …;` 뒤의 검사나 파이프 등 혼합 명령은 `VERIFY` 안내만 가능하며 종료 코드를 기록하지 않습니다. 백그라운드, `--write`·`--fix`, 따옴표·중괄호 확장 등 복잡한 인자도 근거에서 제외합니다. 명령은 최대 8,192자, 묶음은 최대 16단계이며 스크립트 내부 동작은 해석하지 않습니다.
 - `#번호`는 관측을 구별합니다. 종류가 같아도 실행 세션·저장소·작업 디렉터리·명령이 다르면 별도로 표시합니다. 여러 저장소가 있으면 검사 `workdir`와 같은 저장소의 파일을 읽거나 `harness_status`에 그 저장소 하나를 지정하세요.
@@ -222,6 +222,7 @@ npm run setup:all
 
 - **내장 에이전트 오버라이드**: `explore` (`opencode-go/muse-ember-1.1`), `general` (`opencode-go/deepseek-v4.1-flash`), `compaction` (`claude-agent/opus`).
 - **체크포인트·격리 도구**는 `lead`와 `orchestrator`만 사용합니다. 일반 편집·셸 권한과 별개입니다.
+- **일반 `worker`만** `blender_*`, `runpod_*` 도구와 `cloudflare:*`, `gemma-trainer`, `haru-pose`, `morning`, `import-memory`, `docs`, `docx`, `pptx`, `xlsx`, `pdf` 스킬을 차단합니다. 이 전문 작업은 `worker-hard`에 맡기거나 `lead`·`solo`가 각자 허용된 범위에서 직접 처리합니다. `execute` 자체는 차단하지 않습니다.
 - **Solo**는 간단한 조회는 직접 하고, 별도로 조사할 만한 호출 경로·영향 범위·기존 패턴·관련 테스트·공개 문서는 **Scout**에 질문을 좁혀 맡깁니다. 그동안 겹치지 않는 작업을 진행하고, Scout가 제시한 파일·행이나 URL을 재사용해 판단에 중요한 근거와 공백만 확인합니다. 여러 담당자가 필요한 대규모 작업만 Orchestrator로 보냅니다.
 - **Solo 직접 리뷰**는 최종 답변에 판정·수정 내용·남은 공백을 요약합니다. 직접 구현과 리뷰의 사용량은 각각 `solo`와 `reviewer`에 잡힙니다. [직접 작업 통계](#solo-직접-작업-harness_solo)는 작업자 성공률·리뷰 반려율과 분리합니다. 리뷰 라벨이 없다고 리뷰를 하지 않았다는 뜻은 아닙니다.
 - **Git 도구 4종**은 [읽기 전용 Git 도구](#읽기-전용-git-도구)의 역할별 권한을 따릅니다.

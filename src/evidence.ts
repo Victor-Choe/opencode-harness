@@ -124,7 +124,7 @@ export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSig
     } catch { /* no inferred relationship */ }
   }
 
-  async function sample(e: Before | After) {
+  async function locate(e: Before | After) {
     const signal = AbortSignal.any([stop, AbortSignal.timeout(500)])
     try {
       // Optional observation must not hold the actual shell command open.
@@ -134,21 +134,36 @@ export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSig
       ])
       if (signal.aborted) return {}
       const repo = checkout(root, ctx.location.directory, e)
+      if (repo === null && edits.has(e.tool)) {
+        const file = target(e, ctx.location.directory)
+        if (typeof file !== "string") return {}
+        const path = resolve(ctx.location.directory, file)
+        if (relative(root, path).startsWith(".agent/plans/")) {
+          const stat = lstatSync(path, { throwIfNoEntry: false })
+          if (stat && (!stat.isFile() || stat.nlink !== 1)) return {}
+          return { outside: true, plan: true }
+        }
+      }
       if (!repo) return { outside: repo === null }
-      const id = digest(repo)
-      return { id, stamp: await fingerprint(root, repo, key, Date.now() + 750).catch(() => undefined) }
+      return { id: digest(repo), repo }
     } catch { return {} }
+  }
+
+  function sample(repo: string) {
+    return fingerprint(root, repo, key, Date.now() + 750).catch(() => undefined)
   }
 
   async function before(e: Before) {
     if (stop.aborted || e.codemode || !e.id || e.tool !== "shell") return
+    const kind = validation(e.input)?.kind
     const row = session(e.sessionID)
     const start: Start = { session: row, serial: ++serial }
     remember(starts, call(e), start)
-    const [group, state] = await Promise.all([family(e, row), sample(e)])
-    start.family = group
-    start.repo = state.id
-    start.stamp = state.stamp
+    const group = kind ? family(e, row) : undefined
+    const { id, repo } = await locate(e)
+    start.repo = id
+    if (repo) start.stamp = await sample(repo)
+    start.family = await group
   }
 
   function visible(check: Check, row: Session, group?: Session) {
@@ -160,32 +175,40 @@ export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSig
 
   function invalidate(id?: string) {
     for (const entry of [...checks.values(), ...starts.values()])
-      if (!id || entry.repo === id) entry.stale = true
+      if (!id || !entry.repo || entry.repo === id) entry.stale = true
   }
 
   async function after(e: After) {
     if (e.codemode || !e.id || stop.aborted) return
     const shell = e.tool === "shell", edit = edits.has(e.tool), lookup = lookups.has(e.tool)
     if (!shell && !edit && !lookup && e.tool !== "subagent") return
-    const start = shell ? starts.get(call(e)) : undefined
+    const token = shell ? call(e) : ""
+    const start = shell ? starts.get(token) : undefined
     if (e.status !== "completed") {
-      if (start) starts.delete(call(e))
+      if (start) starts.delete(token)
       return
     }
     const row = session(e.sessionID)
-    if (start && start.session !== row) { starts.delete(call(e)); return }
+    if (start && start.session !== row) { starts.delete(token); return }
     const activity = shell ? validation(e.input) : undefined
     const kind = activity?.kind
     const meta = e.result.metadata
     const exit = meta?.status === "completed" && !meta.aborted && !meta.interrupted && !meta.killed && !meta.signal
       && typeof meta.exit === "number" && Number.isSafeInteger(meta.exit)
       ? meta.exit : undefined
-    const familyAtStart = checks.size || kind ? await family(e, row) : undefined
-    const measure = shell || edit || [...checks.values()].some(c => visible(c, row, familyAtStart))
-    const { id, stamp, outside } = measure ? await sample(e) : {}
+    // Shells and edits need a target even without shared evidence. Resolve
+    // that first so workspace-only calls don't query the session family.
+    const location = shell || edit ? await locate(e) : undefined
+    const shared = [...checks.values()].some(c => (!location || location.id === c.repo) &&
+      c.owner !== row && c.family && sessions.get(c.owner.id) === c.owner)
+    const familyAtStart = shared || kind ? await family(e, row) : undefined
+    const observe = !location && [...checks.values()].some(c => visible(c, row, familyAtStart))
+    const { id, repo, outside, plan } = location ?? (observe ? await locate(e) : {})
+    // Explicit edits invalidate the checkout regardless of its fingerprint.
+    const stamp = repo && !edit ? await sample(repo) : undefined
     const changed = edit || !!(start?.stamp && start.repo === id && stamp && stamp !== start.stamp)
     if (changed && !outside) invalidate(id)
-    if (start && !starts.delete(call(e))) start.stamp = undefined
+    if (start && !starts.delete(token)) start.stamp = undefined
     if (stop.aborted || row !== sessions.get(row.id)) return
     const group = familyAtStart && sessions.get(familyAtStart.id) === familyAtStart ? familyAtStart : undefined
     const notes: string[] = []
@@ -215,12 +238,14 @@ export function workingContext(ctx: Plugin.Context, root: string, stop: AbortSig
     }
     if (kind && exit !== undefined && !ledger.some(c => c.serial === start?.serial)) observed.push(`${kind} exit=${exit} unknown`)
     const notice = observed.length ? `CHECK (target repo, at observation): ${observed.join("; ")}. Confirm scope; rerun stale and required checks. Verify unknown results directly.`
-      : changed ? "CHECK: No current validation observed. Run the affected tests and required checks." : ""
-    const scope = id || digest(e.input)
-    const signature = digest(notice)
-    if (phase !== "mixed" && notice && row.notices.get(scope) !== signature) {
-      remember(row.notices, scope, signature)
-      notes.push(notice)
+      : changed && !plan ? "CHECK: No current validation observed. Run the affected tests and required checks." : ""
+    if (phase !== "mixed" && notice) {
+      const scope = id || digest(e.input)
+      const signature = digest(notice)
+      if (row.notices.get(scope) !== signature) {
+        remember(row.notices, scope, signature)
+        notes.push(notice)
+      }
     }
     if (notes.length) append(e, notes.join("\n"))
   }

@@ -23,16 +23,18 @@ async function fixture(t) {
   const server = (await sources.read(Host.resolve({ directory: root }).server)).module.default
   const { hooks, tool, session } = registry()
   const parent = "ses_parent", child = "ses_child", sibling = "ses_sibling"
-  const state = { denied: false, missing: false, forks: new Set(), parents: new Map([[child, parent], [sibling, parent]]),
+  const state = { gets: 0, captures: 0, denied: false, missing: false, forks: new Set(), parents: new Map([[child, parent], [sibling, parent]]),
     created: new Map([[child, Date.now()], [sibling, Date.now()]]) }
   let summary, seq = 0
   t.after(await server.setup({
     tool, session: { ...session, async get({ sessionID: id }) {
+      state.gets++
       if (state.missing) throw new Error("private-session-error")
       return { id, parentID: state.parents.get(id), fork: state.forks.has(id), time: { created: state.created.get(id) } }
     } },
     location: { directory: temp, project: { id: "private-project", canonical: temp } },
     permission: { async assert({ action, resources }) {
+      if (action === "harness_changes") state.captures++
       if (state.denied || action !== "harness_changes" || resources[0] !== `capture ${temp}`) throw new Error("private-denied")
     } },
     rpc: { async register(_, handlers) { summary = handlers.summary } },
@@ -56,6 +58,63 @@ async function fixture(t) {
     return await summary({}) + readdirSync(data).map(name => readFileSync(join(data, name), "latin1")).join("")
   } }
 }
+
+test("non-checks skip family resolution without shared evidence but still observe shell writes", async t => {
+  const { child, repo, path, run, state, check } = await fixture(t)
+  await run(child)
+  assert.deepEqual([state.gets, state.captures], [0, 0])
+  const note = await run(child, "shell", { command: "wc -l private-file > count", workdir: repo },
+    () => writeFileSync(path, "changed"))
+  assert.match(note, /CHANGE:.*\nCHECK: No current validation/)
+  assert.deepEqual([state.gets, state.captures], [0, 2])
+  await run(child, "shell", check)
+  const gets = state.gets
+  writeFileSync(path, "external")
+  assert.match(await run(child), /test exit=0 stale/)
+  assert.equal(state.gets, gets)
+})
+
+test("the first in-flight check observes a concurrent shell write even if restored before completion", async t => {
+  const { child, sibling, repo, path, run, check } = await fixture(t)
+  const note = await run(child, "shell", check, async () => {
+    await run(sibling, "shell", { command: "private-shell", workdir: repo }, () => writeFileSync(path, "temporary"))
+    writeFileSync(path, "private-body")
+  })
+  assert.match(note, /test exit=0 stale/)
+})
+
+test("only confirmed workspace plans omit the missing-validation hint", async t => {
+  const { child, parent, repo, run, state, check } = await fixture(t)
+  const plans = join(repo, "../.agent/plans"), path = join(plans, "task.md")
+  mkdirSync(plans, { recursive: true })
+  await run(child, "shell", check)
+  const gets = state.gets
+  await run(parent, "shell", { command: "cd private-repo; git status" })
+  const note = await run(parent, "write", { path }, () => writeFileSync(path, "plan"))
+  assert.match(note, /CHANGE:/)
+  assert.doesNotMatch(note, /CHECK:/)
+  assert.equal(state.gets, gets)
+  assert.match(await run(parent), /test exit=0 current/)
+  assert.match(await run(parent, "edit", { path: join(plans, "../task.md") }), /No current validation/)
+  state.denied = true
+  assert.match(await run(parent, "edit", { path }), /No current validation/)
+  state.denied = false
+  assert.match(await run(parent), /test exit=0 stale/)
+  execFileSync("git", ["init", "-q"], { cwd: plans })
+  assert.match(await run(parent, "edit", { path }), /No current validation/)
+})
+
+test("read/test/read/edit/read/edit/read/test reports stale once and publishes the rerun", async t => {
+  const { child, check, read, run, path } = await fixture(t)
+  const verify = () => run(child, "shell", check)
+  const edit = text => run(child, "edit", read, () => writeFileSync(path, text))
+  const notes = [await run(child), await verify(), await run(child), await edit("one"),
+    await run(child), await edit("two"), await run(child), await verify()]
+  assert.match(notes[1], /#1 test exit=0 current/)
+  assert.match(notes[3], /CHANGE:.*\nCHECK .*#1 test exit=0 stale/)
+  assert.equal(notes.join("\n").match(/#1 test exit=0 stale/g)?.length, 1)
+  assert.match(notes[7], /CHECK .*#2 test exit=0 current/)
+})
 
 test("standalone checks and pure && groups report only the observed exit", async t => {
   const { run, repo, child, parent } = await fixture(t)
