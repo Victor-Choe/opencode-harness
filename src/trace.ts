@@ -26,7 +26,7 @@ export function safeField(value: string) {
   for (const [word] of value.matchAll(/[a-zA-Z0-9+/]{40,}/g)) {
     if (/[A-Z]/.test(word) && /[a-z]/.test(word) && /\d/.test(word)) return false
   }
-  return !value.split(/[\s|,()'"]+/).some(part => sensitive(part))
+  return !value.split(/[\s|,:()'"]+/).some(part => sensitive(part.replace(/[.!?]+$/, "")))
 }
 
 // Rebuild a small allowlisted value even on database reads. Never forward a
@@ -57,13 +57,24 @@ function excerpts(kind: keyof typeof fields, text: string) {
   const [title, ...lines] = text.trim().split(/\r?\n/)
   const heading = kind === "review" ? "REVIEW_RESULT" : kind.toUpperCase()
   if (!title?.startsWith(`## ${heading} `)) return []
-  const parts = [title.slice(heading.length + 4)]
+  // A TASK's absolute workdir is a separate column, not part of its goal.
+  // Never split arbitrary prose: a discarded label could identify a secret.
+  const header = title.slice(heading.length + 4)
+  const parts = [kind === "task" ? header.replace(/^([\w.-]+) \| `?\/[^|`\s]*`? \| /, "$1 | ") : header]
+  let findings = false
   for (const line of lines) {
     if (/^\s*(?:```|~~~|#)/.test(line)) break
+    if (findings && /^ {2}- \S/.test(line)) {
+      parts.push(`FINDINGS: ${line.slice(4)}`)
+      continue
+    }
+    findings = kind === "review" && line.trimEnd() === "- FINDINGS:"
+    if (findings) continue
     const part = line.replace(/^- /, "")
     if (line.startsWith("- ") && fields[kind].test(part)) parts.push(part)
   }
-  return parts.filter(safeField).slice(0, 5).map(detail => ({ kind, detail }))
+  return parts.map(part => part.replace(/`([\w./-]+(?::\d+(?::\d+)?|\(\))?)`/g, "$1"))
+    .filter(safeField).slice(0, 5).map(detail => ({ kind, detail }))
 }
 
 type Buffer = { events: TraceEvent[]; reads: Set<string>; run?: string }
@@ -84,7 +95,8 @@ export function trace(workspace: string, directory: string) {
     while (row.events.length > limit) {
       // Prefer the brief, decisions and recent actions over early lookups.
       let index = row.events.findIndex(e => e.kind === "search" || e.kind === "read")
-      if (index < 0) index = row.events.findIndex(e => ["edit", "check", "repeat"].includes(e.kind))
+      if (index < 0) index = row.events.findIndex(e => e.kind === "edit" || e.kind === "repeat")
+      if (index < 0) index = row.events.findIndex(e => e.kind === "check")
       row.events.splice(index < 0 ? 1 : index, 1)
     }
   }

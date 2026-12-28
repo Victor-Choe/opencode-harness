@@ -2626,18 +2626,21 @@ test("Intelligence aborts on unload, resumes Solo from SQLite and rejects unsupp
   assert.ok(signal?.aborted)
   assert.match(prompts.join(""), /"role":"solo","final":"blocked","reason":"permission"/)
   assert.equal(rows("SELECT state FROM analysis_v1")[0]?.state, "running")
-  for (const [attempt, text] of [
+  for (const text of [
     '{"focus":"rework","suggestion":"잘못된 제안"}',
     '{"focus":"blocked","suggestion":"누출","extra":"private-field"}',
-  ].entries()) {
+    "not valid JSON",
+  ]) {
     const db = new DatabaseSync(file)
-    db.exec("UPDATE analysis_v1 SET due=0")
+    // Replay the expired first lease independently for each invalid response.
+    db.exec("UPDATE analysis_v1 SET state='running',attempts=1,due=0")
     db.close()
     await fixture([], {
       experimental: { generate: { text: async () => ({ text }) } },
       check: async summary => {
-        await vi.waitFor(() => assert.equal(rows("SELECT attempts FROM analysis_v1")[0]?.attempts, attempt + 2))
-        assert.match(await summary({}), attempt === 0 ? /대기 1/ : /분석 중 0 · 완료 0 · 실패 1/)
+        await vi.waitFor(() => assert.equal(rows("SELECT state FROM analysis_v1")[0]?.state, "failed"))
+        assert.equal(rows("SELECT attempts FROM analysis_v1")[0]?.attempts, 2)
+        assert.match(await summary({}), /분석 중 0 · 완료 0 · 실패 1/)
       },
     })
   }
@@ -2665,6 +2668,9 @@ test("context mode withholds suspect fields locally, rechecks stored traces and 
     "auth/.env.local",
     "my/credentials.json",
     "db/secret.key",
+    "src/store.key:12:8",
+    "See src/store.key:12.",
+    "src/store.key:12-15",
     "https://test.invalid/foo",
     "ses_private",
     "zero\u200bwidth",
@@ -2700,8 +2706,8 @@ test("context mode links only authorized handoffs, filters before storage and va
   const message = (sessionID: string, at: number, text: string) =>
     event("text.ended", at, { sessionID, assistantMessageID: `private-${at}`, text })
   const calls: string[] = []
-  const brief = `## TASK T1 | app | Fix label whitespace
-- WRITE_SCOPE: src/label.ts
+  const brief = `## TASK T1 | /home/private/app | Fix label whitespace
+- WRITE_SCOPE: \`src/label.ts\`
 - AC1: Trim spaces | run unit tests
 - AC2: key sk-secretCanaryValue123
 - AC3: contact canary@example.org
@@ -2709,7 +2715,7 @@ test("context mode links only authorized handoffs, filters before storage and va
 - AC5: /home/private/profile.ts
 - AC6: .env.production
 - AC7: bearer tiny
-- AC8: password is hunter
+- AC8: password is \`hunter\`
 - CONTEXT: raw customer input
 \`\`\`
 - AC9: fenced content
@@ -2756,7 +2762,11 @@ test("context mode links only authorized handoffs, filters before storage and va
       async mark => {
         assert.ok(await mark("reviewer", reviewer, worker, "changes_required", { lesson: "tests" }))
       },
-      message(reviewer, 20, "## REVIEW_RESULT R1 CHANGES_REQUIRED\n- FINDINGS: Missing blank label test"),
+      message(
+        reviewer,
+        20,
+        "## REVIEW_RESULT R1 CHANGES_REQUIRED\n- FINDINGS:  \n  - Missing blank label test at `src/label.ts:12`\n  - key: canary\n- OTHER:\n  - unrelated",
+      ),
       step(reviewer, "reviewer", 20, 0)[1],
       async (mark, hooks) => {
         assert.ok(await mark("lead", parent, worker, "rework"))
@@ -2785,23 +2795,85 @@ test("context mode links only authorized handoffs, filters before storage and va
         assert.ok(row)
         assert.doesNotMatch(
           calls[0] + row.events,
-          /ses_|profile.ts|canary|fenced|private-|customer|sensitive-code|secret-body|\.ssh|unrelated|hunter|tiny|5678|\.env/i,
+          /ses_|profile.ts|canary|fenced|private|customer|sensitive-code|secret-body|\.ssh|unrelated|hunter|tiny|5678|\.env/i,
         )
         const events = JSON.parse(row.events)
         assert.equal(
           events.map((e: { kind: string }) => e.kind).join(" "),
           "task task task read repeat edit check result result review review rework rework",
         )
+        assert.equal(events[1].detail, "WRITE_SCOPE: src/label.ts")
         assert.equal(events[3].detail, "app/src/label.ts")
         assert.equal(events[6].detail, "test 1 TS2345")
         assert.equal(row.evidence, "[1,11]")
         assert.match(calls.join(""), /Fix label whitespace.*Missing blank label test.*Cover blank labels/)
-        assert.match(await summary({}), /인계 · 공백 입력 회귀 검사를 추가하세요. · 근거 \[1,11\]/)
+        const report = await summary({})
+        assert.match(report, /인계 · 공백 입력 회귀 검사를 추가하세요\.\n {2}\[1\] task · T1 \| Fix label whitespace/)
+        assert.match(report, /\[11\] review · FINDINGS: Missing blank label test at src\/label.ts:12/)
+        assert.doesNotMatch(report, /Cover blank labels|app\/src\/label.ts/)
       },
     },
   )
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "1")
+  assert.doesNotMatch((await fixture([])).text, /Fix label whitespace|Missing blank label test/)
   await fixture(Array.from({ length: 128 }, (_, i) => session(`new-${i}`, undefined, 500 + i)))
   assert.deepEqual(rows("SELECT * FROM analysis_context_v1"), [])
+})
+
+test("context mode analyzes recovered checks and waits for two repeat events", async () => {
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "context")
+  const parent = "ses_parent"
+  const workers = ["ses_recovered", "ses_once", "ses_twice"]
+  const prompts: string[] = []
+  await fixture(
+    [
+      session(parent),
+      ...workers.flatMap(id => [session(id, parent), ...step(id, "worker", 1, 0)]),
+      async (mark, hooks) => {
+        const after = hooks.get("execute.after")
+        assert.ok(after)
+        for (const [index, sessionID] of workers.entries()) {
+          const base = { sessionID, agent: "worker", status: "completed" }
+          const input = { path: join(temp, "app/src/demo.ts") }
+          if (index === 0) {
+            for (const exit of [1, 0]) {
+              if (!exit) await after({ ...base, tool: "edit", input, result: {} })
+              await after({
+                ...base,
+                tool: "shell",
+                input: { command: "npm test" },
+                result: { metadata: { status: "completed", exit } },
+              })
+            }
+          } else {
+            for (let i = 0; i <= index; i++)
+              await after({ ...base, tool: "read", input, result: { content: "x".repeat(600) } })
+          }
+          assert.ok(await mark("lead", parent, sessionID, "success"))
+        }
+      },
+    ],
+    {
+      experimental: {
+        generate: {
+          async text({ prompt }) {
+            prompts.push(prompt)
+            return {
+              text: prompt.includes('"kind":"check"')
+                ? '{"focus":"checks","suggestion":"실패 사례를 회귀 검사에 포함하세요.","evidence":[1,3]}'
+                : '{"focus":"exploration","suggestion":"같은 조회 결과를 재사용하세요.","evidence":[2,3]}',
+            }
+          },
+        },
+      },
+      check: async summary => {
+        await vi.waitFor(async () => assert.match(await summary({}), /완료 2 · 실패 0 · 신호 없음 1/))
+        assert.equal(prompts.length, 2)
+        assert.match(prompts.join("\n"), /"nonzeroLastExits":0.*test 1.*"edit".*test 0/)
+        assert.match(await summary({}), /\[1\] check · test 1\n {2}\[3\] check · test 0/)
+      },
+    },
+  )
 })
 
 test("context mode keeps the brief through many edits and accepts no suggestion without retry", async () => {
@@ -2876,14 +2948,14 @@ test("context mode rejects invented evidence and a numeric restart never forward
         },
       },
       check: async () => {
-        await vi.waitFor(() => assert.equal(rows("SELECT attempts FROM analysis_v1")[0]?.attempts, 1))
-        assert.equal(rows("SELECT state FROM analysis_v1")[0]?.state, "pending")
+        await vi.waitFor(() => assert.equal(rows("SELECT state FROM analysis_v1")[0]?.state, "failed"))
+        assert.equal(rows("SELECT attempts FROM analysis_v1")[0]?.attempts, 1)
         assert.equal(rows("SELECT evidence FROM analysis_context_v1")[0]?.evidence, null)
       },
     },
   )
   const db = new DatabaseSync(file)
-  db.exec("UPDATE analysis_v1 SET due=0")
+  db.exec("UPDATE analysis_v1 SET state='pending',due=0,attempts=0")
   db.close()
   vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "1")
   const prompts: string[] = []
