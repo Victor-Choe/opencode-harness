@@ -324,13 +324,22 @@ test("composed roles keep the forms they send, boundaries and independent checks
     if (!agent.system) continue
     const system = prompt(id)
     const headings = Array.from(system.matchAll(/^## ([A-Z_]+) </gm), m => m[1])
-    if (id === "lead" || id === "orchestrator") {
-      assert.deepEqual(headings, ["TASK", "DISCOVERY", "REVIEW", "ESCALATION", "RESULT"], id)
+    if (headings.includes("TASK")) {
       const task = system.split("## TASK ")[1]?.split("## DISCOVERY ")[0]
       assert.ok(task)
+      assert.match(task, /^<id> \| <workdir\/target> \| <goal>/)
       assert.match(task, /^- WRITE_SCOPE: <exclusive writable paths or NONE>$/m)
-      assert.doesNotMatch(task, /OUTCOME_TASK/)
-      assert.match(task, /^- ACCEPTANCE:\n {2}- AC1: <one testable condition per ID>$/m)
+      assert.match(task, /READ_ONLY\?:.*\n- CONSTRAINTS\?:.*\n- ALLOWED_ACTIONS\?:/)
+      assert.doesNotMatch(task, /OUTCOME_TASK|^- VERIFY:/m)
+      assert.match(task, /^- AC1: <one testable condition per ID> \| <check and expected evidence>$/m)
+      assert.match(system, /^- OUTCOME_TASK\?: <covered tasks>$/m)
+      assert.match(
+        system,
+        /Same-session rework: ID, delta, affected AC and rechecks.*OUTCOME_TASK.*own line every re-review/,
+      )
+    }
+    if (id === "lead" || id === "orchestrator") {
+      assert.deepEqual(headings, ["TASK", "DISCOVERY", "REVIEW", "ESCALATION", "RESULT"], id)
       assert.match(system, /Children inherit all limits; only narrow scope.*Only orchestrator maintains the plan/)
       assert.match(system, /Keep worker, verification and reviewer sessions separate/)
       assert.match(system, /One owner per task.*never run multiple tiers on the same task in parallel/)
@@ -561,6 +570,13 @@ test("installed roles have soft context budgets without sacrificing evidence or 
   assert.equal(agents.worker?.steps, 160)
   for (const id of ["lead", "orchestrator", "worker-lite", "worker", "worker-hard"]) {
     assert.match(prompt(id), /Only listed paths are writable; READ_ONLY takes precedence/)
+    assert.match(prompt(id), /RESULT <id> <status> .*baseline per repo.*changed\/new paths and outcome/)
+    assert.match(prompt(id), /V1: <workdir \+ exact command or inspection>.*SKIPPED.*observed result or skip reason/)
+    assert.match(
+      prompt(id),
+      /only if all AC and checks pass without skips, gaps or concerns.*CHECK numbers never replace evidence/,
+    )
+    assert.match(prompt(id), /Verify-only \(WRITE_SCOPE: NONE\) exception: DONE requires PASS or FAIL per AC/)
     assert.match(prompt(id), /each original AC id.*PASS \| FAIL \| UNVERIFIED.*check reference or reason/)
   }
   for (const id of ["lead", "orchestrator"]) {
@@ -571,6 +587,8 @@ test("installed roles have soft context budgets without sacrificing evidence or 
     assert.match(prompt(id), /Only PASS satisfies required review/)
   }
   assert.match(prompt("reviewer"), /Never approve unseen changes/)
+  assert.match(prompt("reviewer"), /REVIEW_RESULT <id> <verdict> .*AC and paths inspected.*direct vs supplied evidence/)
+  assert.match(prompt("reviewer"), /PASS only with adequate coverage; header alone only without findings or gaps/)
   assert.match(
     prompt("reviewer"),
     /Start with the scoped diff.*then use read\/grep for relevant sections.*Expand reads as needed/,

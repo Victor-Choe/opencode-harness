@@ -176,6 +176,11 @@ export function runtime() {
     }
   }
 
+  function exits(key: string, run?: string) {
+    const row = sessions.get(key)
+    return row?.run === run && row?.checks ? [...row.checks.values()] : []
+  }
+
   function finish(key: string, status: string, run?: string) {
     const id = run ?? key
     if (evidence.has(id)) return
@@ -226,5 +231,5 @@ export function runtime() {
     ].join("\n")
   }
 
-  return { context, observe, after, start, finish, recover, compaction, report }
+  return { context, observe, after, start, exits, finish, recover, compaction, report }
 }

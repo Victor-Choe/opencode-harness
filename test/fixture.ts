@@ -80,6 +80,8 @@ export function clone() {
     "progress",
     "evidence",
     "lessons",
+    "intelligence",
+    "trace",
     "metrics",
     "report",
     "rpc",

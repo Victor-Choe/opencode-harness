@@ -13,7 +13,7 @@ const phases = ["planned", "started", "done", "unknown"]
 const digest = /^[0-9a-f]{64}$/
 const secret = /-----BEGIN .*KEY|:\/\/[^/\s]+@|\b(?:gh[pousr]_|github_pat_|sk-|xox[baprs]-)[\w-]{8,}|eyJ[\w-]+\.[\w-]+\.[\w-]+|[a-f0-9]{32,}|[a-z0-9+]{48,}/i
 
-function looksSecret(value: string) {
+export function looksSecret(value: string) {
   if (secret.test(value) || /\b(?:AKIA|ASIA)[A-Z0-9]{16}\b/.test(value)) return true
   // Long slash-separated paths aren't by themselves evidence of a base64 key.
   for (const [candidate] of value.matchAll(/[a-z0-9+/]{48,}=*/gi))
