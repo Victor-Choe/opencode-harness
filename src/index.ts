@@ -16,6 +16,7 @@ import { currentProfile } from "./profile.js"
 import { runtime } from "./runtime.js"
 import { checkDelegation } from "./sessions.js"
 import { parseSolo, soloInput } from "./tracking.js"
+import { trace } from "./trace.js"
 import { worktreeTool } from "./worktree.js"
 
 const workspace = fileURLToPath(new URL("../../", import.meta.url))
@@ -35,7 +36,9 @@ export default Plugin.define({
 
     const guard = failureGuard()
     const live = runtime()
-    const enabled = process.env.OPENCODE_HARNESS_INTELLIGENCE === "1"
+    const mode = process.env.OPENCODE_HARNESS_INTELLIGENCE
+    const enabled = mode === "1" || mode === "context"
+    const traces = mode === "context" ? trace(workspace, directory) : undefined
     let analyst: ReturnType<typeof intelligence> | undefined
     await ctx.tool.hook("execute.before", event => {
       checkNavigation(workspace, event)
@@ -46,6 +49,7 @@ export default Plugin.define({
     })
     await ctx.tool.hook("execute.after", event => {
       const length = progress.text(event)?.length
+      try { traces?.after(event) } catch { degraded = true }
       guard.after(event)
       try { live.after(event) } catch { degraded = true }
       return work.after(event).then(() => progress.after(event, length)).catch(() => { degraded = true })
@@ -54,6 +58,7 @@ export default Plugin.define({
       guard.prompt(event)
       progress.reset(event.sessionID)
       work.prompt(event.sessionID, event.prompt?.text)
+      try { traces?.prompt(event.sessionID, event.prompt?.text) } catch { degraded = true }
     })
     await ctx.session?.hook?.("context", event => {
       try { live.context(event) } catch { degraded = true }
@@ -98,8 +103,11 @@ export default Plugin.define({
         })
         try {
           if (controller.signal.aborted) return skip("unavailable")
-          const reason = records.record(mark, enabled && mark.kind === "lead" ? live.exits(mark.task) : undefined)
+          const exits = enabled && mark.kind === "lead" ? live.exits(mark.task) : undefined
+          const reason = records.record(mark, exits, exits && traces?.snapshot(mark.task))
+          if (!reason && mark.kind === "reviewer") traces?.review(mark.actor, mark.task)
           if (!reason && mark.kind === "lead") {
+            traces?.finish(mark.task)
             live.finish(mark.task, mark.status)
             analyst?.wake()
           }
@@ -125,9 +133,13 @@ export default Plugin.define({
         })
         try {
           const exits = enabled && mark.action !== "start" ? live.exits(mark.session, mark.run) : undefined
-          if (controller.signal.aborted || !records.solo(mark, exits)) return { content: "Skipped: missing or stale run." }
-          if (mark.action === "start") live.start(mark.session, mark.run)
-          else {
+          if (controller.signal.aborted || !records.solo(mark, exits, exits && traces?.snapshot(mark.session, mark.run)))
+            return { content: "Skipped: missing or stale run." }
+          if (mark.action === "start") {
+            live.start(mark.session, mark.run)
+            traces?.start(mark.session, mark.run)
+          } else {
+            traces?.finish(mark.session)
             live.finish(mark.session, mark.action, mark.run)
             analyst?.wake()
           }
@@ -162,6 +174,7 @@ export default Plugin.define({
         if (controller.signal.aborted) break
         if (event.location?.directory !== directory || event.location.workspaceID !== workspaceID) continue
         try { live.observe(event) } catch { degraded = true }
+        try { traces?.observe(event) } catch { degraded = true }
         if (event.type === "session.text.ended") continue
         try {
           const sample = collect(event)
@@ -179,7 +192,7 @@ export default Plugin.define({
       }
     }
     const finished = () => { stopped = !controller.signal.aborted }
-    if (enabled) analyst = intelligence(records.analysis,
+    if (enabled) analyst = intelligence(() => records.analysis(!!traces),
       (input, options) => ctx.experimental.generate.text(input, options), controller.signal)
     const task = observe().then(finished, finished)
     return async () => {

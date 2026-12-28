@@ -2645,6 +2645,265 @@ test("Intelligence aborts on unload, resumes Solo from SQLite and rejects unsupp
   assert.doesNotMatch(readFileSync(file, "latin1"), /private-field/)
 })
 
+test("context mode withholds suspect fields locally, rechecks stored traces and isolates Solo runs", async () => {
+  const { trace, decodeTrace, safeField }: typeof import("../src/trace.js") = await import(join(root, "dist/trace.js"))
+  for (const detail of [
+    "Name: Jane Doe",
+    "이름: 홍길동",
+    "tel: 010 1234 5678",
+    "a@b.co",
+    "pwd letmein",
+    "Basic dXNlcjpwYXNz",
+    "GAPS: key: abcdefghijk",
+    "access code 1234",
+    "FINDINGS: found wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY",
+    "src/a.ts,/home/alice/x.ts",
+    "[/home/alice/x.ts]",
+    "src/x.ts→/home/alice/x.ts",
+    "sk-proj-demoDemoDemo",
+    "FINDINGS: /private/log",
+    "auth/.env.local",
+    "my/credentials.json",
+    "db/secret.key",
+    "https://test.invalid/foo",
+    "ses_private",
+    "zero\u200bwidth",
+    "newline\nanother line",
+    "x".repeat(241),
+  ]) {
+    assert.equal(safeField(detail), false, detail)
+    assert.equal(decodeTrace(JSON.stringify([{ kind: "task", detail }])), undefined)
+  }
+  assert.ok(safeField("packages/server/src/features/conversation/history/entries.ts"))
+  assert.deepEqual(decodeTrace('[{"kind":"read","detail":"src/demo.ts","extra":"raw"}]'), [
+    { kind: "read", detail: "src/demo.ts" },
+  ])
+  const local = trace(temp, temp)
+  const id = "ses_solo"
+  const key = createHash("sha256")
+    .update(JSON.stringify([id]))
+    .digest("hex")
+  local.prompt(id, "## TASK T1 | app | copied user prompt")
+  local.start(key, "a")
+  local.prompt(id, "## TASK T2 | app | another user prompt")
+  assert.deepEqual(local.snapshot(key, "a"), [])
+  assert.equal(local.snapshot(key, "b"), undefined)
+  local.finish(key)
+  assert.equal(local.snapshot(key, "a"), undefined)
+})
+
+test("context mode links only authorized handoffs, filters before storage and validates citations", async () => {
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "context")
+  const parent = "ses_parent"
+  const worker = "ses_worker"
+  const reviewer = "ses_reviewer"
+  const message = (sessionID: string, at: number, text: string) =>
+    event("text.ended", at, { sessionID, assistantMessageID: `private-${at}`, text })
+  const calls: string[] = []
+  const brief = `## TASK T1 | app | Fix label whitespace
+- WRITE_SCOPE: src/label.ts
+- AC1: Trim spaces | run unit tests
+- AC2: key sk-secretCanaryValue123
+- AC3: contact canary@example.org
+- AC4: 010-1234-5678
+- AC5: /home/private/profile.ts
+- AC6: .env.production
+- AC7: bearer tiny
+- AC8: password is hunter
+- CONTEXT: raw customer input
+\`\`\`
+- AC9: fenced content
+\`\`\``
+  await fixture(
+    [
+      session(parent),
+      session(worker, parent),
+      session(reviewer, parent),
+      async (_, hooks) => {
+        const prompt = hooks.get("prompt")
+        assert.ok(prompt)
+        await prompt({ sessionID: worker, prompt: { text: brief } })
+      },
+      step(worker, "worker", 10, 0)[0],
+      async (_, hooks) => {
+        const after = hooks.get("execute.after")
+        assert.ok(after)
+        const base = { agent: "worker", sessionID: worker, status: "completed" }
+        const result = { content: [{ type: "text", text: "sensitive-code".repeat(60) }] }
+        const input = { path: join(temp, "app/src/label.ts") }
+        await after({ ...base, tool: "read", input, result })
+        await after({ ...base, tool: "read", input, result })
+        await after({ ...base, tool: "read", input: { path: join(temp, ".ssh/id_rsa") }, result })
+        await after({ ...base, tool: "edit", input: { ...input, newString: "secret-body" }, result })
+        await after({
+          ...base,
+          tool: "shell",
+          input: { command: "npm test -- private-arg" },
+          result: {
+            content: [{ type: "text", text: "TS2345 private-log" }],
+            metadata: { status: "completed", exit: 1 },
+          },
+        })
+      },
+      message(worker, 10, "## RESULT T1 DONE | clean → src/label.ts\n- AC1: PASS\n- RISKS: api_key=canary"),
+      step(worker, "worker", 10, 0)[1],
+      async (_, hooks) => {
+        const prompt = hooks.get("prompt")
+        assert.ok(prompt)
+        await prompt({ sessionID: reviewer, prompt: { text: `## REVIEW R1\n- OUTCOME_TASK: ${worker}` } })
+      },
+      step(reviewer, "reviewer", 20, 0)[0],
+      async mark => {
+        assert.ok(await mark("reviewer", reviewer, worker, "changes_required", { lesson: "tests" }))
+      },
+      message(reviewer, 20, "## REVIEW_RESULT R1 CHANGES_REQUIRED\n- FINDINGS: Missing blank label test"),
+      step(reviewer, "reviewer", 20, 0)[1],
+      async (mark, hooks) => {
+        assert.ok(await mark("lead", parent, worker, "rework"))
+        const prompt = hooks.get("prompt")
+        assert.ok(prompt)
+        await prompt({ sessionID: worker, prompt: { text: "## REWORK T1\n- DELTA: Cover blank labels" } })
+        await prompt({ sessionID: reviewer, prompt: { text: "## REVIEW R2" } })
+      },
+      step(reviewer, "reviewer", 30, 0)[0],
+      message(reviewer, 30, "## REVIEW_RESULT R2 PASS | unrelated"),
+      step(reviewer, "reviewer", 30, 0)[1],
+    ],
+    {
+      record: async mark => assert.ok(await mark("lead", parent, worker, "success")),
+      experimental: {
+        generate: {
+          async text({ prompt }) {
+            calls.push(prompt)
+            return { text: '{"focus":"handoff","suggestion":"공백 입력 회귀 검사를 추가하세요.","evidence":[1,11]}' }
+          },
+        },
+      },
+      check: async summary => {
+        await vi.waitFor(() => assert.equal(calls.length, 1))
+        const [row] = rows<{ events: string; evidence: string }>("SELECT * FROM analysis_context_v1")
+        assert.ok(row)
+        assert.doesNotMatch(
+          calls[0] + row.events,
+          /ses_|profile.ts|canary|fenced|private-|customer|sensitive-code|secret-body|\.ssh|unrelated|hunter|tiny|5678|\.env/i,
+        )
+        const events = JSON.parse(row.events)
+        assert.equal(
+          events.map((e: { kind: string }) => e.kind).join(" "),
+          "task task task read repeat edit check result result review review rework rework",
+        )
+        assert.equal(events[3].detail, "app/src/label.ts")
+        assert.equal(events[6].detail, "test 1 TS2345")
+        assert.equal(row.evidence, "[1,11]")
+        assert.match(calls.join(""), /Fix label whitespace.*Missing blank label test.*Cover blank labels/)
+        assert.match(await summary({}), /인계 · 공백 입력 회귀 검사를 추가하세요. · 근거 \[1,11\]/)
+      },
+    },
+  )
+  await fixture(Array.from({ length: 128 }, (_, i) => session(`new-${i}`, undefined, 500 + i)))
+  assert.deepEqual(rows("SELECT * FROM analysis_context_v1"), [])
+})
+
+test("context mode keeps the brief through many edits and accepts no suggestion without retry", async () => {
+  const parent = "ses_parent"
+  const worker = "ses_worker"
+  const prompts: string[] = []
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "context")
+  await fixture(
+    [
+      session(parent),
+      session(worker, parent),
+      ...step(worker, "worker", 1, 0),
+      async (_, hooks) => {
+        const prompt = hooks.get("prompt")
+        const after = hooks.get("execute.after")
+        assert.ok(prompt && after)
+        await prompt({ sessionID: worker, prompt: { text: "## TASK T1 | app | whitespace\n- AC1: Trim labels" } })
+        for (let i = 0; i < 30; i++)
+          await after({
+            tool: "edit",
+            agent: "worker",
+            sessionID: worker,
+            status: "completed",
+            input: { path: join(temp, `app/src/edit-${i}.ts`) },
+            result: {},
+          })
+      },
+    ],
+    {
+      record: async mark => assert.ok(await mark("lead", parent, worker, "failed")),
+      experimental: {
+        generate: {
+          async text({ prompt }) {
+            prompts.push(prompt)
+            return { text: '{"focus":"none","suggestion":"","evidence":[]}' }
+          },
+        },
+      },
+      check: async () => {
+        await vi.waitFor(() => assert.equal(rows("SELECT state FROM analysis_v1")[0]?.state, "done"))
+        assert.equal(prompts.length, 1)
+        const trace = JSON.parse(prompts.join("").split("\n").at(-1) ?? "").trace
+        assert.equal(trace.length, 24)
+        assert.equal(trace[1].detail, "AC1: Trim labels")
+        assert.equal(trace.at(-1).detail, "app/src/edit-29.ts")
+        assert.equal(rows("SELECT attempts FROM analysis_v1")[0]?.attempts, 1)
+      },
+    },
+  )
+})
+
+test("context mode rejects invented evidence and a numeric restart never forwards queued text", async () => {
+  const parent = "ses_parent"
+  const worker = "ses_worker"
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "context")
+  await fixture(
+    [
+      session(parent),
+      session(worker, parent),
+      async (_, hooks) => {
+        const prompt = hooks.get("prompt")
+        assert.ok(prompt)
+        await prompt({ sessionID: worker, prompt: { text: "## TASK T1 | app | internal context" } })
+      },
+      ...step(worker, "worker", 1, 0),
+    ],
+    {
+      record: async mark => assert.ok(await mark("lead", parent, worker, "failed")),
+      experimental: {
+        generate: {
+          text: async () => ({ text: '{"focus":"failed","suggestion":"근거 없음","evidence":[99]}' }),
+        },
+      },
+      check: async () => {
+        await vi.waitFor(() => assert.equal(rows("SELECT attempts FROM analysis_v1")[0]?.attempts, 1))
+        assert.equal(rows("SELECT state FROM analysis_v1")[0]?.state, "pending")
+        assert.equal(rows("SELECT evidence FROM analysis_context_v1")[0]?.evidence, null)
+      },
+    },
+  )
+  const db = new DatabaseSync(file)
+  db.exec("UPDATE analysis_v1 SET due=0")
+  db.close()
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "1")
+  const prompts: string[] = []
+  await fixture([], {
+    experimental: {
+      generate: {
+        async text({ prompt }) {
+          prompts.push(prompt)
+          return { text: '{"focus":"none","suggestion":""}' }
+        },
+      },
+    },
+    check: async () => {
+      await vi.waitFor(() => assert.equal(rows("SELECT state FROM analysis_v1")[0]?.state, "done"))
+      assert.equal(prompts.length, 1)
+      assert.doesNotMatch(prompts.join(""), /internal context|"trace"/)
+    },
+  })
+})
+
 test("analysis leases serialize consumers, fence stale completions and bound crash recovery", async () => {
   const { analysisStore, enqueue }: typeof import("../src/intelligence.js") = await import(
     join(root, "dist/intelligence.js")

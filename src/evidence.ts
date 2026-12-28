@@ -21,7 +21,7 @@ const lookups = new Set(["read", "grep", "glob", "harness_status", "harness_diff
 
 // Only top-level delegation fields. Never scan prose, quote blocks or code
 // for session IDs, or salvage a valid-looking prefix of a malformed list.
-function sources(text: string, self: string) {
+export function sources(text: string, self: string) {
   const ids = new Set<string>()
   let fence = ""
   for (const line of text.split(/\r?\n/)) {
@@ -42,7 +42,7 @@ function sources(text: string, self: string) {
 
 // Resolve only the checkout actually targeted by this call. Never keep a path
 // for later inspection on behalf of a different agent.
-function editPaths(event: Before | After) {
+export function editPaths(event: Before | After) {
   const input = (event.input ?? {}) as Record<string, unknown>
   if (event.tool === "patch" || event.tool === "apply_patch") {
     const patch = typeof event.input === "string" ? event.input : input.patchText ?? input.patch

@@ -8,7 +8,7 @@ type Input = { mode: string; paths?: string[]; patch?: boolean; cursor?: string 
 type File = { path: string; from?: string; status: string; oldMode?: string; newMode?: string
   added?: number; removed?: number; skipped?: string }
 
-function sensitive(path: string) {
+export function sensitive(path: string) {
   return path.toLowerCase().split("/").some((name, i, parts) =>
     /\.env(?:$|[.-]|rc$)/.test(name) && !name.endsWith(".env.example") ||
     /^(?:\.(?:ssh|aws|gnupg|kube|docker|netrc|npmrc|pypirc|git-credentials|dockercfg)|id_(?:rsa|dsa|ed25519|ecdsa)|kubeconfig|secrets?|credentials?)$/.test(name) ||
@@ -21,7 +21,7 @@ function sensitive(path: string) {
 // Source identifiers and types aren't literal values; plain hashes aren't PEM.
 const known = /-----BEGIN |-----END |:\/\/[^/\s:@]*:[^/\s@]+@|\b(?:gh[pousr]_|github_pat_|glpat-|npm_|sk-|[sr]k_live_|xox[baprs]-)[\w-]{8,}|\b(?:AKIA|ASIA)[A-Z0-9]{16}\b|AIza[\w-]{30,}|\b(?:bearer|basic)\s+[\w.+/~=-]{10,}/i
 const assignment = /(?:secret(?:[-_]?key)?|password|passwd|pwd|token|(?:api|private|access|auth)[-_ ]?key|authorization|credentials?)["']?\s*(?::\s*string\s*)?(?::|=(?!=|>))\s*(?=(\S{1,256}))/gi
-function hasSecret(patch: string, path: string) {
+export function hasSecret(patch: string, path: string) {
   if (known.test(patch)) return true
   // Consume the header even without a JWT tail: repeated "-eyJ" must not rescan it.
   for (const m of patch.matchAll(/\beyJ[\w-]+(\.[\w-]+\.[\w-]+)?/gi)) if (m[1]) return true

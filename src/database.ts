@@ -10,6 +10,7 @@ import { available, lessonCounts, lessonSchema, type Lesson } from "./lessons.js
 import { usageHistory, usageSchema } from "./usage.js"
 import { outcomeHistory, outcomeSchema, type Outcome } from "./outcomes.js"
 import { trackingHistory, trackingSchema, type SoloMark } from "./tracking.js"
+import type { TraceEvent } from "./trace.js"
 
 const load = createRequire(import.meta.url)
 // The SDK may add a reload query to the module URL. Neither the host's
@@ -164,13 +165,13 @@ export function history(scope: string, degraded = () => {}) {
         // On failure use() closes the connection, rolling back the entire event.
       })
     },
-    analysis: () => use(({ db }) => analysisStore(db, scope)),
-    record(mark: Outcome, exits?: number[]) {
+    analysis: (context: boolean) => use(({ db }) => analysisStore(db, scope, context)),
+    record(mark: Outcome, exits?: number[], events?: TraceEvent[]) {
       return use(({ db, outcomes }) => {
         db.exec("BEGIN IMMEDIATE")
         const reason = outcomes.record(scope, mark, () => {
           if (exits) {
-            try { enqueue(db, scope, mark.task, "", exits) } catch { degraded() }
+            try { enqueue(db, scope, mark.task, "", exits, events) } catch { degraded() }
           }
         })
         db.exec("COMMIT")
@@ -184,11 +185,11 @@ export function history(scope: string, degraded = () => {}) {
     available(session: string, id: Lesson) {
       try { return use(({ db }) => available(db, scope, session, id)) } catch { degraded(); return false }
     },
-    solo: (mark: SoloMark, exits?: number[]) => use(({ db, tracking }) => {
+    solo: (mark: SoloMark, exits?: number[], events?: TraceEvent[]) => use(({ db, tracking }) => {
       db.exec("BEGIN IMMEDIATE")
       const saved = tracking.record(scope, mark)
       if (saved && mark.action !== "start" && exits) {
-        try { enqueue(db, scope, mark.session, mark.run, exits) } catch { degraded() }
+        try { enqueue(db, scope, mark.session, mark.run, exits, events) } catch { degraded() }
       }
       db.exec("COMMIT")
       return saved

@@ -20,6 +20,7 @@ const modules = [
   "evidence",
   "lessons",
   "intelligence",
+  "trace",
   "metrics",
   "report",
   "rpc",

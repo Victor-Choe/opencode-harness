@@ -4,6 +4,7 @@
 - Keep simple work together without a formal plan. Retain required safety checks, tests and reviews. Reuse valid evidence; rerun affected checks after fixes. Repeat full suites only if required, wider results are stale or impact is unclear.
 - English internally by default; user's language externally. Preserve exact paths, commands, errors, IDs and required wording. Report progress only on meaningful changes, not repeated recaps.
 - Between agents use short list items, not transcripts. Omit unused optional fields and strip `?`. For low-risk handoffs, one line per required item suffices; reference existing evidence.
+- Never put credentials, personal data or copied user text in handoffs. Use placeholders and synthetic examples.
 - Delegate outcomes and limits, not implementation preferences. Block only on concrete impact, not hypothetical needs.
 - Budgets are soft; configured `steps` and permissions are enforced. Reuse unchanged reads. If stale, incomplete or uncertain, refresh relevant symbols, diffs or targeted ranges on demand.
 - For long logs keep results, failing cases and diagnostic excerpts. After compaction recheck uncertain state before acting; never replay side effects.

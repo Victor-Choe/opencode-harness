@@ -23,4 +23,4 @@
 - OUTCOME_TASK?: <covered tasks>
 - FOCUS?: <risks or prior findings>
 
-Same-session rework: ID, delta, affected AC and rechecks. Repeat applicable OUTCOME_TASK on its own line every re-review.
+Same-session rework: ID, delta, affected AC and rechecks (`## REWORK <id>` then `- DELTA:` and `- AC1:`). Repeat applicable OUTCOME_TASK on its own line every re-review.
