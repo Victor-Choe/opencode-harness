@@ -49,6 +49,11 @@ type AgentList = { location: Scope; data: ReturnType<typeof agents> }
 type Mark = (agent: string, sessionID: string, task: string, status: string, extra?: object) => Promise<boolean>
 type Item = SessionEvent | ((mark: Mark, hooks: Hooks, commands: Commands) => void | Promise<void>)
 type Options = {
+  experimental?: {
+    generate: {
+      text(input: { prompt: string; model: object }, options: { signal: AbortSignal }): Promise<{ text: string }>
+    }
+  }
   scope?: Scope
   stream?: string
   check?(summary: Summary, tools: Tools, hooks: Hooks, commands: Commands): Promise<void>
@@ -65,7 +70,7 @@ type Options = {
 type Server = {
   id: string
   setup(
-    input: Pick<Options, "agent" | "permission"> & {
+    input: Pick<Options, "agent" | "permission" | "experimental"> & {
       location: Scope
       command: { transform(fn: (registry: { add(command: Command): void }) => void): Promise<void> }
       tool: Registry["tool"]
@@ -105,6 +110,7 @@ beforeEach(async t => {
   temp = copy.temp
   root = copy.root
   vi.stubEnv("XDG_DATA_HOME", join(temp, "xdg"))
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", undefined)
   t.onTestFinished(() => {
     vi.unstubAllEnvs()
   })
@@ -168,7 +174,7 @@ function step(
 
 async function fixture(
   events: Item[],
-  { scope = location, stream = "open", check, record, agent, permission, host }: Options = {},
+  { scope = location, stream = "open", check, record, agent, permission, host, experimental }: Options = {},
 ) {
   const consumed = Promise.withResolvers<void>()
   const { tools, hooks, tool, session } = registry()
@@ -186,6 +192,7 @@ async function fixture(
   const cleanup = await server.setup({
     location: scope,
     agent,
+    experimental,
     command: {
       async transform(fn) {
         fn({
@@ -2466,6 +2473,236 @@ test("check observations follow the worker and never upgrade a self-reported res
   assert.match(text, /보고 success · 종료 코드 test=1, typecheck=0/)
   assert.equal(text.match(/보고 success/g)!.length, 1)
   assert.doesNotMatch(text + readFileSync(file, "latin1"), /private-path|build=0|lint=0/)
+})
+
+test("Intelligence is opt-in and analyzes only new finals, never history or replays", async () => {
+  const lead = "ses_private_lead"
+  const old = "ses_private_old"
+  const worker = "ses_private_worker"
+  const calls: { prompt: string; model: object }[] = []
+  const pending = Promise.withResolvers<{ text: string }>()
+  const experimental: Options["experimental"] = {
+    generate: {
+      text: async input => {
+        calls.push(input)
+        return pending.promise
+      },
+    },
+  }
+  const off = await fixture([session(lead), session(old, lead), ...step(old, "worker", 1, 0)], {
+    experimental,
+    record: async mark => assert.ok(await mark("lead", lead, old, "success")),
+  })
+  assert.doesNotMatch(off.text, /Intelligence/)
+  assert.deepEqual(rows("SELECT * FROM analysis_v1"), [])
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "1")
+  await fixture(
+    [
+      session(worker, lead),
+      ...step(worker, "worker", 20, 0),
+      session("ses_review", lead),
+      async (mark, hooks) => {
+        assert.ok(await mark("lead", lead, old, "success"))
+        assert.ok(await mark("reviewer", "ses_review", worker, "changes_required", { lesson: "tests" }))
+        assert.ok(await mark("lead", lead, worker, "rework"))
+        const after = hooks.get("execute.after")
+        assert.ok(after)
+        await after({
+          tool: "shell",
+          agent: "worker",
+          sessionID: worker,
+          input: { command: "npm test -- private-path" },
+          status: "completed",
+          result: { content: "private-output", metadata: { status: "completed", exit: 7 } },
+        })
+        assert.ok(await mark("lead", lead, worker, "success"))
+        assert.ok(await mark("lead", lead, worker, "success"))
+      },
+    ],
+    {
+      experimental,
+      check: async summary => {
+        await vi.waitFor(() => assert.equal(calls.length, 1))
+        assert.match(await summary({}), /분석 중 1/)
+        const [call] = calls
+        assert.ok(call)
+        assert.deepEqual(call.model, { providerID: "opencode-go", id: "deepseek-v4.1-flash" })
+        assert.doesNotMatch(call.prompt, /private|ses_|[0-9a-f]{10}|npm test|gpt-5/)
+        assert.deepEqual(JSON.parse(call.prompt.split("\n").at(-1) ?? ""), {
+          version: 1,
+          role: "worker",
+          final: "success",
+          reason: null,
+          reworks: 1,
+          reviewPasses: 0,
+          changesRequired: 1,
+          inconclusive: 0,
+          latestReviewTopic: "tests",
+          observedCheckKinds: 1,
+          nonzeroLastExits: 1,
+          recentSameRole: { tasks: 0, withNonzeroLastExit: 0, withRework: 0 },
+        })
+        pending.resolve({ text: '```json\n{"focus":"checks","suggestion":"검사 실패 원인을 확인하세요."}\n```' })
+        await vi.waitFor(async () =>
+          assert.match(await summary({}), /완료 1.*\n누적 제안: 검사 결과 1.*\n.*\n.*검사 실패 원인/),
+        )
+      },
+    },
+  )
+  assert.equal(rows("SELECT * FROM analysis_v1").length, 1)
+  assert.match((await fixture([], { experimental })).text, /검사 실패 원인/)
+  assert.doesNotMatch(
+    (await fixture([], { experimental, scope: { ...location, workspaceID: "other" } })).text,
+    /검사 실패 원인/,
+  )
+  assert.equal(calls.length, 1)
+  await fixture(Array.from({ length: 128 }, (_, i) => session(`new-${i}`, undefined, 500 + i)))
+  assert.deepEqual(rows("SELECT * FROM analysis_v1"), [])
+})
+
+test("Intelligence spends no quota on clean successes and keeps provider errors out of storage", async () => {
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "1")
+  const lead = "ses_lead"
+  const worker = "ses_worker"
+  let calls = 0
+  const experimental: Options["experimental"] = {
+    generate: {
+      async text() {
+        calls++
+        throw new Error("private-provider-failure")
+      },
+    },
+  }
+  await fixture([session(lead), session(worker, lead), ...step(worker, "worker", 1, 0)], {
+    experimental,
+    record: async mark => assert.ok(await mark("lead", lead, worker, "success")),
+    check: async summary => {
+      await vi.waitFor(async () => assert.match(await summary({}), /신호 없음 1/))
+      assert.equal(calls, 0)
+    },
+  })
+  await fixture([session("ses_failure", lead), ...step("ses_failure", "worker", 10, 0)], {
+    experimental,
+    record: async mark => assert.ok(await mark("lead", lead, "ses_failure", "failed")),
+    check: async summary => {
+      await vi.waitFor(() => assert.equal(calls, 1))
+      assert.match(await summary({}), /대기 1 · 분석 중 0/)
+      const [row] = rows<{ due: number; created: number }>("SELECT due,created FROM analysis_v1 WHERE state='pending'")
+      assert.ok(row && row.due - row.created >= 60_000)
+    },
+  })
+  assert.doesNotMatch(readFileSync(file, "latin1"), /private-provider-failure/)
+})
+
+test("Intelligence aborts on unload, resumes Solo from SQLite and rejects unsupported or malformed advice", async () => {
+  vi.stubEnv("OPENCODE_HARNESS_INTELLIGENCE", "1")
+  const sessionID = "ses_private_solo"
+  let signal: AbortSignal | undefined
+  const prompts: string[] = []
+  await fixture([session(sessionID)], {
+    permission: { async assert() {} },
+    experimental: {
+      generate: {
+        async text(input, options) {
+          prompts.push(input.prompt)
+          signal = options.signal
+          await once(signal, "abort")
+          return { text: '{"focus":"blocked","suggestion":"늦은 응답"}' }
+        },
+      },
+    },
+    check: async (_, tools) => {
+      const ctx = { sessionID, agent: "solo", messageID: "private-msg", id: "call" }
+      const tool = tools.get("harness_solo")
+      assert.ok(tool)
+      const run = (await tool.execute({ action: "start" }, ctx)).content.slice(5)
+      assert.deepEqual(rows("SELECT * FROM analysis_v1"), [])
+      const result = await tool.execute({ action: "blocked", reason: "permission", run, reviews: [] }, ctx)
+      assert.equal(result.content, "Recorded.")
+      await vi.waitFor(() => assert.ok(signal))
+      assert.ok(!signal?.aborted)
+    },
+  })
+  assert.ok(signal?.aborted)
+  assert.match(prompts.join(""), /"role":"solo","final":"blocked","reason":"permission"/)
+  assert.equal(rows("SELECT state FROM analysis_v1")[0]?.state, "running")
+  for (const [attempt, text] of [
+    '{"focus":"rework","suggestion":"잘못된 제안"}',
+    '{"focus":"blocked","suggestion":"누출","extra":"private-field"}',
+  ].entries()) {
+    const db = new DatabaseSync(file)
+    db.exec("UPDATE analysis_v1 SET due=0")
+    db.close()
+    await fixture([], {
+      experimental: { generate: { text: async () => ({ text }) } },
+      check: async summary => {
+        await vi.waitFor(() => assert.equal(rows("SELECT attempts FROM analysis_v1")[0]?.attempts, attempt + 2))
+        assert.match(await summary({}), attempt === 0 ? /대기 1/ : /분석 중 0 · 완료 0 · 실패 1/)
+      },
+    })
+  }
+  assert.equal(rows("SELECT suggestion FROM analysis_v1")[0]?.suggestion, null)
+  assert.doesNotMatch(readFileSync(file, "latin1"), /private-field/)
+})
+
+test("analysis leases serialize consumers, fence stale completions and bound crash recovery", async () => {
+  const { analysisStore, enqueue }: typeof import("../src/intelligence.js") = await import(
+    join(root, "dist/intelligence.js")
+  )
+  const lead = "ses_lead"
+  const worker = "ses_worker"
+  const other = "ses_other"
+  await fixture(
+    [
+      session(lead),
+      session(worker, lead),
+      ...step(worker, "worker", 10, 0),
+      session(other, lead),
+      ...step(other, "worker", 20, 0),
+    ],
+    {
+      record: async mark => {
+        assert.ok(await mark("lead", lead, worker, "rework"))
+        assert.ok(await mark("lead", lead, worker, "success"))
+        assert.ok(await mark("lead", lead, other, "success"))
+      },
+    },
+  )
+  const first = new DatabaseSync(file)
+  const second = new DatabaseSync(file)
+  try {
+    const [one, two] = rows<{ scope: string; session: string }>(
+      "SELECT scope,session FROM task_owners ORDER BY started",
+    )
+    assert.ok(one && two)
+    const { scope, session: key } = one
+    const a = analysisStore(first, scope)
+    const b = analysisStore(second, scope)
+    enqueue(first, scope, key, "", [1])
+    const initial = a.claim(1)
+    assert.ok(initial)
+    enqueue(first, scope, two.session, "", [])
+    first.exec("UPDATE analysis_v1 SET created=created+1 WHERE state='pending'")
+    assert.equal(b.claim(2), undefined)
+    const retry = b.claim(90_001)
+    assert.ok(retry)
+    a.settle(initial.job, 90_002, { focus: "checks", suggestion: "오래된 결과" })
+    assert.match(b.report(), /분석 중 1/)
+    b.settle(retry.job, 90_003, { focus: "none", suggestion: "" })
+    assert.doesNotMatch(a.report(), /오래된 결과/)
+    enqueue(first, scope, key, "", [])
+    const next = a.claim(100_000)
+    assert.ok(next)
+    assert.deepEqual(next.data?.recentSameRole, { tasks: 1, withNonzeroLastExit: 1, withRework: 1 })
+    assert.ok(b.claim(190_000))
+    assert.ok(a.claim(280_000))
+    assert.equal(b.claim(370_000), undefined)
+    assert.equal(a.next(), undefined)
+    assert.match(a.report(), /완료 1 · 실패 1/)
+  } finally {
+    first.close()
+    second.close()
+  }
 })
 
 test("only explicit recovery after same-session compaction failure supplies one bounded local summary", async () => {

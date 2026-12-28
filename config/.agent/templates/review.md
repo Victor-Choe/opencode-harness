@@ -1,8 +1,6 @@
-## REVIEW_RESULT <same id>
+## REVIEW_RESULT <id> <verdict> | <diff, AC and paths inspected> | <direct vs supplied evidence>
 
-- VERDICT: PASS | CHANGES_REQUIRED | INCONCLUSIVE
-- COVERAGE: <criteria and paths actually inspected>
-- FINDINGS: <severity, path:line, failing scenario and focused fix; or none in inspected scope>
+PASS only with adequate coverage; header alone only without findings or gaps. Material findings: CHANGES_REQUIRED; otherwise insufficient evidence: INCONCLUSIVE.
+
+- FINDINGS?: <severity, path:line, failing scenario and focused fix>
 - GAPS?: <missing evidence and what would resolve it>
-
-Use CHANGES_REQUIRED for material findings; otherwise INCONCLUSIVE if evidence is insufficient, PASS only with adequate coverage.

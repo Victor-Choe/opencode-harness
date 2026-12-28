@@ -6,6 +6,7 @@ import { history } from "./database.js"
 import { workingContext } from "./evidence.js"
 import { gitTools } from "./git-tools.js"
 import { checkNavigation, failureGuard } from "./guard.js"
+import { intelligence } from "./intelligence.js"
 import { incrementalContext } from "./progress.js"
 import { collector, contextWindow, hash, measure, types } from "./metrics.js"
 import { report } from "./report.js"
@@ -34,6 +35,8 @@ export default Plugin.define({
 
     const guard = failureGuard()
     const live = runtime()
+    const enabled = process.env.OPENCODE_HARNESS_INTELLIGENCE === "1"
+    let analyst: ReturnType<typeof intelligence> | undefined
     await ctx.tool.hook("execute.before", event => {
       checkNavigation(workspace, event)
       progress.before(event)
@@ -95,8 +98,11 @@ export default Plugin.define({
         })
         try {
           if (controller.signal.aborted) return skip("unavailable")
-          const reason = records.record(mark)
-          if (!reason && mark.kind === "lead") live.finish(mark.task, mark.status)
+          const reason = records.record(mark, enabled && mark.kind === "lead" ? live.exits(mark.task) : undefined)
+          if (!reason && mark.kind === "lead") {
+            live.finish(mark.task, mark.status)
+            analyst?.wake()
+          }
           return reason ? skip(reason) : { content: "Recorded." }
         } catch {
           degraded = true
@@ -118,9 +124,13 @@ export default Plugin.define({
           source: { type: "tool", id, messageID },
         })
         try {
-          if (controller.signal.aborted || !records.solo(mark)) return { content: "Skipped: missing or stale run." }
+          const exits = enabled && mark.action !== "start" ? live.exits(mark.session, mark.run) : undefined
+          if (controller.signal.aborted || !records.solo(mark, exits)) return { content: "Skipped: missing or stale run." }
           if (mark.action === "start") live.start(mark.session, mark.run)
-          else live.finish(mark.session, mark.action, mark.run)
+          else {
+            live.finish(mark.session, mark.action, mark.run)
+            analyst?.wake()
+          }
           return { content: mark.action === "start" ? `Run: ${mark.run}` : "Recorded." }
         } catch {
           degraded = true
@@ -139,7 +149,7 @@ export default Plugin.define({
           : degraded ? "수집 중 일부 기록이 누락되었을 수 있습니다.\n" : ""
         try {
           return warning + report(records.read(), records.usage(), records.tasks(), records.tracking(), records.lessons())
-            + live.report() + progress.report()
+            + live.report() + progress.report() + (analyst?.report() ?? "")
         } catch {
           return warning + "저장된 통계를 읽지 못했습니다."
         }
@@ -169,6 +179,8 @@ export default Plugin.define({
       }
     }
     const finished = () => { stopped = !controller.signal.aborted }
+    if (enabled) analyst = intelligence(records.analysis,
+      (input, options) => ctx.experimental.generate.text(input, options), controller.signal)
     const task = observe().then(finished, finished)
     return async () => {
       controller.abort()

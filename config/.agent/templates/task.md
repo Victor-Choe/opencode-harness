@@ -1,16 +1,11 @@
-## TASK <id> → <assignee>
+## TASK <id> | <workdir/target> | <goal>
 
-- GOAL: <outcome>
-- CONTEXT: <workdir/target; environment>
-- KNOWN_FACTS?: <facts, exact errors>
+- CONTEXT?: <environment, facts, exact errors>
 - WRITE_SCOPE: <exclusive writable paths or NONE>
 - READ_ONLY?: <protected paths>
 - CONSTRAINTS?: <decisions, dependencies, limits>
 - ALLOWED_ACTIONS?: <approved side effects>
-- ACCEPTANCE:
-  - AC1: <one testable condition per ID>
-- VERIFY:
-  - <AC id(s)>: <check and expected evidence>
+- AC1: <one testable condition per ID> | <check and expected evidence>
 - RETURN?: <extras beyond RESULT>
 
 ## DISCOVERY <id> → scout
@@ -27,3 +22,5 @@
 - EVIDENCE: <checks, results and gaps or unavailable>
 - OUTCOME_TASK?: <covered tasks>
 - FOCUS?: <risks or prior findings>
+
+Same-session rework: ID, delta, affected AC and rechecks. Repeat applicable OUTCOME_TASK on its own line every re-review.
