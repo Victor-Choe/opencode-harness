@@ -8,6 +8,7 @@ import { gitTools } from "./git-tools.js"
 import { checkNavigation, failureGuard } from "./guard.js"
 import { intelligence } from "./intelligence.js"
 import { incrementalContext } from "./progress.js"
+import { outputSpill } from "./spill.js"
 import { collector, contextWindow, hash, measure, types } from "./metrics.js"
 import { report } from "./report.js"
 import { Stats } from "./rpc.js"
@@ -31,6 +32,8 @@ export default Plugin.define({
     const collect = collector()
     const context = contextWindow()
     const progress = incrementalContext(workspace, directory)
+    const spill = outputSpill(fileURLToPath(new URL("../data/spill/", import.meta.url)))
+    await spill.cleanup().catch(() => { degraded = true })
     const work = workingContext(ctx, workspace, controller.signal, { workspace, directory, lookup: records.available })
     let stopped = false
 
@@ -60,16 +63,18 @@ export default Plugin.define({
       work.prompt(event.sessionID, event.prompt?.text)
       try { traces?.prompt(event.sessionID, event.prompt?.text) } catch { degraded = true }
     })
-    await ctx.session?.hook?.("context", event => {
+    await ctx.session?.hook?.("context", async event => {
       try { live.context(event) } catch { degraded = true }
       try { progress.context(event) } catch { degraded = true }
+      try { await spill.apply(event) } catch { degraded = true }
     })
-    function cleanHistory(event: SessionRequest) {
+    async function cleanHistory(event: SessionRequest) {
       try { progress.clean(event) } catch { degraded = true }
+      try { await spill.apply(event) } catch { degraded = true }
     }
-    await ctx.session?.hook?.("compaction", event => {
+    await ctx.session?.hook?.("compaction", async event => {
       progress.reset(event.sessionID)
-      cleanHistory(event)
+      await cleanHistory(event)
       try { live.compaction(event) } catch { degraded = true }
     })
     await ctx.session?.hook?.("generate", cleanHistory)
@@ -161,7 +166,7 @@ export default Plugin.define({
           : degraded ? "수집 중 일부 기록이 누락되었을 수 있습니다.\n" : ""
         try {
           return warning + report(records.read(), records.usage(), records.tasks(), records.tracking(), records.lessons())
-            + live.report() + progress.report() + (analyst?.report() ?? "")
+            + live.report() + progress.report() + spill.report() + (analyst?.report() ?? "")
         } catch {
           return warning + "저장된 통계를 읽지 못했습니다."
         }

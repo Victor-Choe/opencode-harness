@@ -78,6 +78,7 @@ export function clone() {
   for (const name of [
     "index",
     "progress",
+    "spill",
     "evidence",
     "lessons",
     "intelligence",
