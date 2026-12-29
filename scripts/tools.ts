@@ -1,20 +1,19 @@
-// Install shared navigation tools, leaving project dependencies to their own lockfiles.
+// Install checkout-local navigation tools, leaving project dependencies to their own lockfiles.
 import { execFileSync, type ExecFileSyncOptions } from "node:child_process"
 import {
   accessSync,
   constants,
   existsSync,
-  lstatSync,
   mkdirSync,
   readdirSync,
   readFileSync,
   statSync,
   writeFileSync,
 } from "node:fs"
-import { homedir } from "node:os"
-import { join, resolve } from "node:path"
-import { applyEdits, modify, parse, type ParseError } from "jsonc-parser"
-import { navigationPaths } from "./install.ts"
+import { dirname, join, resolve } from "node:path"
+import { applyEdits, modify, parse, type ParseError, visit } from "jsonc-parser"
+import { createRequire } from "node:module"
+import type { navigationPaths } from "./install.ts"
 
 const packages = [
   "lsp-mcp-server@1.1.28",
@@ -40,6 +39,21 @@ type Server = {
 
 function registered(text: string): Record<string, Server> {
   const errors: ParseError[] = []
+  const keys: Set<string>[] = []
+  visit(text, {
+    onObjectBegin() {
+      keys.push(new Set())
+    },
+    onObjectProperty(key) {
+      const seen = keys.at(-1)
+      if (key === "__proto__" || seen?.has(key))
+        throw new Error("Ambiguous local MCP configuration; refusing to overwrite it")
+      seen?.add(key)
+    },
+    onObjectEnd() {
+      keys.pop()
+    },
+  })
   const config = parse(text, errors, { allowTrailingComma: true })
   const object = (value: unknown) => value !== null && typeof value === "object" && !Array.isArray(value)
   if (
@@ -53,16 +67,23 @@ function registered(text: string): Record<string, Server> {
 }
 
 export function mergeServers(text: string, servers: Record<string, unknown>) {
-  const current = registered(text)
+  registered(text)
   for (const [name, server] of Object.entries(servers)) {
-    if (Object.hasOwn(current, name)) continue
-    text = applyEdits(
-      text,
-      modify(text, ["mcp", "servers", name], server, {
-        formattingOptions: { insertSpaces: true, tabSize: 2, eol: "\n" },
-      }),
-    )
+    const edits = modify(text, ["mcp", "servers", name], server, {})
+    // Keep comments inside discarded objects as well as untouched JSONC around them.
+    for (const edit of edits) {
+      const old = text.slice(edit.offset, edit.offset + edit.length)
+      let comments = ""
+      visit(old, {
+        onComment: (start, length) => {
+          comments += old.slice(start, start + length) + "\n"
+        },
+      })
+      edit.content = comments + edit.content
+    }
+    text = applyEdits(text, edits)
   }
+  registered(text)
   return text
 }
 
@@ -112,17 +133,12 @@ function executable(path: string | undefined) {
   }
 }
 
-export function setup(workspace: string, home: string, apply: boolean) {
-  const { base, nav, config, lsp, ast, dir, local } = navigationPaths(workspace, home)
-  const bin = join(nav, "node_modules/.bin")
-  if (lstatSync(dir, { throwIfNoEntry: false })?.isSymbolicLink()) throw new Error(`Expected directory: ${dir}`)
-  const original = lstatSync(local, { throwIfNoEntry: false })
-  if (original && (!original.isFile() || original.nlink !== 1)) throw new Error(`Expected regular file: ${local}`)
-  const text = original ? read(local) : json({ $schema: "https://opencode.ai/config.json" })
-  const current = registered(text)
-  const { go, python, linters, missingRuff } = projects(workspace)
+export function serverDefaults(base: string) {
+  const nav = join(base, "navigation"),
+    bin = join(nav, "node_modules/.bin"),
+    ast = join(base, "bin/ast-grep-server")
   const toolBin = join(base, "bin")
-  const defaults = {
+  return {
     codenav: {
       codemode: false,
       type: "local",
@@ -132,7 +148,7 @@ export function setup(workspace: string, home: string, apply: boolean) {
       timeout: 45000,
       environment: {
         PATH: `${bin}:${toolBin}:{env:PATH}`,
-        XDG_CONFIG_HOME: config,
+        XDG_CONFIG_HOME: base,
         LSP_LOG_LEVEL: "error",
         GOFLAGS: "-mod=readonly",
         GOPROXY: "off",
@@ -146,56 +162,63 @@ export function setup(workspace: string, home: string, apply: boolean) {
       environment: { AST_GREP_PATH: join(bin, "ast-grep") },
     },
   }
-  if (apply) {
-    const manageLsp = !current.codenav || current.codenav.environment?.XDG_CONFIG_HOME === config
-    const manageAst = !current.astgrep || current.astgrep.command?.[0] === ast
-    if (manageLsp || manageAst) {
-      mkdirSync(nav, { recursive: true })
-      run("npm", ["install", "--prefix", nav, "--save-exact", "--no-audit", "--no-fund", ...packages], { cwd: nav })
-    }
-    if (manageAst && !executable(ast))
-      run("uv", ["tool", "install", "--python", "3.14", sg], {
-        env: { ...process.env, UV_TOOL_DIR: join(base, "uv"), UV_TOOL_BIN_DIR: toolBin },
-      })
-    if (manageLsp) {
-      if (go && !executable(join(toolBin, "gopls")))
-        run("go", ["install", "golang.org/x/tools/gopls@v0.24.0"], { env: { ...process.env, GOBIN: toolBin } })
-      mkdirSync(join(config, "lsp-mcp"), { recursive: true, mode: 0o700 })
-      writeFileSync(
-        lsp,
-        json({
-          servers: [
-            {
-              id: "python",
-              command: "pyright-langserver",
-              args: ["--stdio"],
-              extensions: [".py", ".pyi"],
-              languageIds: ["python"],
-              rootPatterns: [...pythonManifests, ".git"],
-              workspaceConfigurations: python,
-            },
-            {
-              id: "typescript",
-              command: "typescript-language-server",
-              args: ["--stdio"],
-              extensions: [".ts", ".tsx", ".js", ".jsx"],
-              languageIds: ["typescript", "typescriptreact", "javascript", "javascriptreact"],
-              rootPatterns: ["tsconfig.json", "jsconfig.json", "package.json"],
-              initializationOptions: { tsserver: { useSyntaxServer: "never" } },
-            },
-          ],
-        }),
-        { mode: 0o600 },
-      )
-    }
-    const updated = mergeServers(text, defaults)
-    if (updated !== text) {
-      mkdirSync(dir, { recursive: true })
-      if (original && read(local) !== text) throw new Error("Local config changed during setup")
-      writeFileSync(local, updated, { flag: original ? "w" : "wx", mode: 0o600 })
-    }
-  }
-  const { codenav, astgrep } = apply ? registered(read(local)) : current
+}
+
+export function provision(workspace: string, paths: ReturnType<typeof navigationPaths>) {
+  const { base, nav, lsp, local } = paths
+  const text = existsSync(local) ? read(local) : json({ $schema: "https://opencode.ai/config.json" })
+  const updated = mergeServers(text, serverDefaults(base))
+  const toolBin = join(base, "bin")
+  const project = projects(workspace)
+  const { go, python } = project
+  mkdirSync(nav, { mode: 0o700 })
+  mkdirSync(toolBin, { mode: 0o700 })
+  run("npm", ["install", "--prefix", nav, "--save-exact", "--no-audit", "--no-fund", ...packages], { cwd: nav })
+  run("uv", ["tool", "install", "--python", "3.14", sg], {
+    env: {
+      ...process.env,
+      UV_PYTHON_DOWNLOADS: "never",
+      UV_LINK_MODE: "copy",
+      UV_TOOL_DIR: join(base, "uv"),
+      UV_TOOL_BIN_DIR: toolBin,
+    },
+  })
+  if (go) run("go", ["install", "golang.org/x/tools/gopls@v0.24.0"], { env: { ...process.env, GOBIN: toolBin } })
+  mkdirSync(dirname(lsp), { mode: 0o700 })
+  writeFileSync(
+    lsp,
+    json({
+      servers: [
+        {
+          id: "python",
+          command: "pyright-langserver",
+          args: ["--stdio"],
+          extensions: [".py", ".pyi"],
+          languageIds: ["python"],
+          rootPatterns: [...pythonManifests, ".git"],
+          workspaceConfigurations: python,
+        },
+        {
+          id: "typescript",
+          command: "typescript-language-server",
+          args: ["--stdio"],
+          extensions: [".ts", ".tsx", ".js", ".jsx"],
+          languageIds: ["typescript", "typescriptreact", "javascript", "javascriptreact"],
+          rootPatterns: ["tsconfig.json", "jsconfig.json", "package.json"],
+          initializationOptions: { tsserver: { useSyntaxServer: "never" } },
+        },
+      ],
+    }),
+    { mode: 0o600 },
+  )
+
+  if (!check(workspace, updated, project, true)) throw new Error("Tool verification failed")
+  return updated
+}
+
+function check(workspace: string, text: string, project: ReturnType<typeof projects>, apply: boolean) {
+  const { go, linters, missingRuff } = project
+  const { codenav, astgrep } = registered(text)
   const paths = (codenav?.environment?.PATH || "{env:PATH}").replace("{env:PATH}", String(process.env.PATH)).split(":")
   const find = (cmd: string) => paths.some(dir => executable(join(dir, cmd)))
   const checks: Record<string, boolean> = {
@@ -226,8 +249,18 @@ export function setup(workspace: string, home: string, apply: boolean) {
   return Object.values(checks).every(Boolean)
 }
 
+export function checkTools(workspace: string) {
+  const local = join(workspace, ".opencode/opencode.jsonc")
+  return check(workspace, existsSync(local) ? read(local) : "{}", projects(workspace), false)
+}
 if (import.meta.main) {
   const mode = process.argv[2]
-  if (mode !== "--check" && mode !== "--apply") throw new Error("Use --check or --apply")
-  if (!setup(resolve(import.meta.dirname, "../.."), homedir(), mode === "--apply")) process.exitCode = 1
+  const root = dirname(import.meta.dirname)
+  if (process.argv.length !== 3 || process.cwd() !== root) throw new Error("Run from the checkout root")
+  if (mode === "--apply") {
+    const { install }: typeof import("./install.ts") = createRequire(import.meta.url)("./install.ts")
+    install(root, null, provision)
+  } else if (mode === "--check") {
+    if (!checkTools(dirname(root))) process.exitCode = 1
+  } else throw new Error("Use --check or --apply")
 }

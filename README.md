@@ -1,9 +1,9 @@
-# opencode-harness
+# vharness
 
 OpenCode V2.5.1용 **멀티 에이전트 설정**(`config/`)과 **작업 지원·통계 플러그인**(`src/`)을 함께 제공합니다.
 
 - **설정**: 역할별 모델·권한·프롬프트를 워크스페이스 단위로 일괄 적용합니다.
-- **플러그인(`victor-choe-harness`)**: 반복 실패를 감지하고 체크포인트(`harness_checkpoint`), 격리 작업(`harness_worktree`), 읽기 전용 다중 저장소 Git 도구(`harness_repos`·`harness_status`·`harness_diff`·`harness_changes`)를 지원합니다. 세션 트리 기반 토큰·비용·승급과 작업 품질(`harness_outcome`)은 로컬 SQLite(`data/harness.db`)에 기록하고 `/harness-stats`로 조회합니다.
+- **플러그인(`vharness`)**: 반복 실패를 감지하고 체크포인트(`harness_checkpoint`), 격리 작업(`harness_worktree`), 읽기 전용 다중 저장소 Git 도구(`harness_repos`·`harness_status`·`harness_diff`·`harness_changes`)를 지원합니다. 세션 트리 기반 토큰·비용·승급과 작업 품질(`harness_outcome`)은 로컬 SQLite(`data/harness.db`)에 기록하고 `/harness-stats`로 조회합니다.
 
 ## 설계 철학
 
@@ -19,15 +19,19 @@ OpenCode V2.5.1용 **멀티 에이전트 설정**(`config/`)과 **작업 지원�
 
 ## 빠른 시작
 
-> **전제**: Linux, Node.js 24.22+, npm, Git, 본인 전용 로컬 작업 폴더. 홈 디렉터리 자체나 전역 설정 폴더, Git 저장소 루트를 `workspace/`로 쓰지 마세요. MCP까지 설치하려면 `uv`도 필요하며 Go 프로젝트가 있으면 Go 툴체인도 필요합니다.
+> **전제**: Linux, Node.js 24.22+, npm, Git, 본인 전용 로컬 작업 폴더. 홈 디렉터리 자체나 전역 설정 폴더, Git 저장소 루트를 `workspace/`로 쓰지 마세요. `uv`와 Python 3.14가 필요하며 Go 프로젝트가 있으면 Go 툴체인도 필요합니다.
 
-적용할 프로젝트들과 나란히 `opencode-harness` 이름으로 clone합니다.
+기존 `opencode-harness` 사용자는 OpenCode 호스트를 모두 종료하고 워크스페이스에서 `vharness`가 없는지 확인한 뒤 `mv -T opencode-harness vharness`로 기존 폴더를 옮기세요. 새로 복제하지 않아야 `data/`의 통계가 유지됩니다. 이름 변경이 반영된 코드에서 `cd vharness` 후 `npm run check:setup`과 `npm run setup:all`으로 링크를 갱신하세요.
+
+각 워크스페이스의 `vharness`에서 따로 설치합니다. **설치·재설치 모두 `npm run setup:all` 한 번**입니다. 직접 변경한 관리 대상 프롬프트와 `codenav`·`astgrep` 서버 정의도 교체됩니다. 영구 백업을 만들지 않으므로 필요한 변경은 실행 전에 따로 보관하세요. 전역 설정과 다른 워크스페이스는 변경하지 않습니다.
+
+새로 설치할 때는 적용할 프로젝트들과 나란히 `vharness` 이름으로 clone합니다.
 
 ```text
 workspace/
-├── opencode-harness/    ← 이 이름 필수 (config/, dist/, data/)
-├── opencode.jsonc       → opencode-harness/config/workspace.jsonc
-├── .opencode/opencode.jsonc  ← 선택 설치한 MCP 등록
+├── vharness/    ← 이 이름 필수 (config/, dist/, data/)
+├── opencode.jsonc       → vharness/config/workspace.jsonc
+├── .opencode/opencode.jsonc  ← 이 워크스페이스의 MCP 등록
 ├── .agent/              → roles/*, templates/*, style.md, protocol.md 상대 링크
 ├── repo-a/
 └── repo-b/
@@ -35,8 +39,8 @@ workspace/
 
 ```sh
 cd /path/to/workspace
-git clone https://github.com/Victor-Choe/opencode-harness.git
-cd opencode-harness
+git clone https://github.com/Victor-Choe/vharness.git
+cd vharness
 
 # 1. 의존성 설치 전에도 실행 가능. 링크 교체 대상과 MCP 기본 경로 확인
 npm run check:setup
@@ -49,28 +53,22 @@ npm run check:setup
 | 기존 파일 | 설치 동작 |
 |---|---|
 | `workspace/opencode.json` | `Conflicting config`로 **빌드 전 중단**. 원본을 이동·수정하지 않으며 `setup:all`의 MCP 단계도 실행되지 않습니다. 두 확장자가 모두 있어도 중단합니다. |
-| `workspace/opencode.jsonc` | `replace`이면 `setup` 시 `workspace/.opencode-harness-XXXXXX/opencode.jsonc.before`에 백업하고 **하네스 링크로 교체**합니다. 기존 설정은 병합되지 않습니다. 이미 올바른 링크면 유지합니다. |
+| `workspace/opencode.jsonc` | 이 워크스페이스의 하네스 설정 링크만 갱신합니다. 일반 파일이나 다른 링크가 있으면 변경 전에 중단합니다. |
 | `workspace/repo-a/opencode.json` 또는 `.jsonc` | 변경하지 않습니다. 그 프로젝트에서 OpenCode를 열면 하위 설정이 같은 항목을 재정의할 수 있습니다. |
-| `workspace/.opencode/opencode.jsonc` | `setup`은 변경하지 않습니다. MCP 설치 시 이 파일에 없는 `codenav`·`astgrep`만 추가합니다. |
+| `workspace/.opencode/opencode.jsonc` | `mcp.servers`의 `codenav`·`astgrep` 두 항목은 통째로 교체합니다. 다른 서버·키·주석은 보존합니다. |
 | `workspace/.opencode/opencode.json` | MCP 설치기가 읽거나 병합하지 않습니다. 별도 `.jsonc`가 생길 수 있으므로 동명 서버 충돌을 먼저 확인하세요. |
 
 기존 설정을 유지하려면 `.json`을 단순히 `.jsonc`로 바꾸지 마세요. 프로젝트 안에 있는 설정은 그대로 두고 **프로젝트와 나란히** 하네스를 설치하세요. 워크스페이스 루트 설정까지 유지해야 한다면 자동 교체를 진행하지 말고 전용 작업 폴더를 사용하세요. [OpenCode V2 설정 우선순위](https://opencode.ai/docs/config)에 따라 `.opencode/`의 설정은 일반 폴더의 설정보다 나중에 적용됩니다.
 
-### 설치 선택
+### 설치·재설치
 
-이 clone을 사용 중인 OpenCode 호스트를 모두 중지한 후 아래 **둘 중 하나만** 실행합니다.
+링크된 설정과 플러그인 파일은 실행 중인 호스트가 감지할 수 있습니다. 해당 워크스페이스를 쓰는 OpenCode 호스트를 모두 닫은 뒤 `vharness/`에서 실행하세요.
 
 ```sh
-# A. 하네스만 설치 (MCP 설치·등록 없음)
-npm run setup
-
-# B. 하네스 설치 후 코드 탐색 MCP 2개도 설치
 npm run setup:all
 ```
 
-나중에 MCP만 추가하거나 MCP 단계에서 실패했다면 `npm run setup:tools`를 실행하세요. 두 단계는 독립적이라 MCP 설치 실패가 앞서 완료된 하네스 설치를 되돌리지는 않습니다. `npm run check:tools`는 설치 후 등록 경로와 실행 파일을 검사합니다.
-
-> **기존 설치 업데이트**: 링크된 설정과 프롬프트는 새 플러그인을 활성화하기 전에도 반영됩니다. 명령이 보여도 도구가 없을 수 있습니다. 플러그인 변경은 위처럼 모든 호스트를 중지하고 `npm run setup` 후 다시 열어야 적용됩니다. 도구가 없으면 호출을 반복하지 않고 각 역할의 기존 Git 명령을 사용하며, 계획만 수동으로 관리하고 격리는 시작하지 않습니다.
+개발용 `npm run setup`도 같은 명령입니다. 설치 후 MCP만 다시 설치하려면 `npm run setup:tools`를 사용합니다. `npm run check:tools`는 등록 경로와 실행 파일을 검사합니다.
 
 ### 적용 확인
 1. `npm run check:setup`에서 16개 대상이 모두 `unchanged`인지 확인합니다.
@@ -269,18 +267,18 @@ npm run setup:all
 
 ### 공통 개발 도구 (Linux / WSL)
 
-`npm run setup:all` 또는 하네스 설치 후 `npm run setup:tools`로 추가하는 **로컬 MCP는 두 개**입니다. 등록 파일은 `workspace/.opencode/opencode.jsonc`이며 전역 OpenCode 설정에 등록하지 않습니다.
+`npm run setup:all`로 설치하는 **로컬 MCP는 두 개**입니다. 등록 파일은 `workspace/.opencode/opencode.jsonc`이며 전역 OpenCode 설정에 등록하지 않습니다.
 
 | MCP | 기능 | 새 설치의 기본 실행 파일 |
 |---|---|---|
-| `codenav` | LSP 기반 정의·참조·심볼 탐색, 진단 | `~/.local/share/opencode-harness/navigation/node_modules/lsp-mcp-server/dist/index.js` (Node로 실행) |
-| `astgrep` | AST 패턴으로 코드 구조 검색 | `~/.local/share/opencode-harness/bin/ast-grep-server` |
+| `codenav` | LSP 기반 정의·참조·심볼 탐색, 진단 | `workspace/vharness/.tools/navigation/node_modules/lsp-mcp-server/dist/index.js` (Node로 실행) |
+| `astgrep` | AST 패턴으로 코드 구조 검색 | `workspace/vharness/.tools/bin/ast-grep-server` |
 
-LSP 설정은 `workspace/opencode-harness/data/navigation/lsp-mcp/config.json`, `ast-grep` CLI는 `~/.local/share/opencode-harness/navigation/node_modules/.bin/ast-grep`입니다. 기존에 같은 이름으로 등록했다면 실제 경로는 다를 수 있습니다. 등록 파일의 `mcp.servers`에서 `cwd`와 `command`를 확인하세요. 다른 위치의 전역·프로젝트 설정까지 합쳐서 중복 여부를 검사하지는 않습니다.
+LSP 설정은 `workspace/vharness/.tools/lsp-mcp/config.json`, `ast-grep` CLI는 `workspace/vharness/.tools/navigation/node_modules/.bin/ast-grep`입니다. 등록 파일의 `mcp.servers`에서 `cwd`와 `command`를 확인하세요. 다른 위치의 전역·프로젝트 설정까지 합쳐서 중복 여부를 검사하지는 않습니다.
 
-- `workspace/.opencode/opencode.jsonc`에 빠진 `codenav`와 `astgrep`만 추가하며 `codemode: false`로 직접 노출합니다. 기존 서버 설정은 유지하므로, 이전 환경의 절대 경로가 있는 파일을 복사하지 말고 새 WSL에서 설치하세요.
+- `workspace/.opencode/opencode.jsonc`의 기본 서버는 `codemode: false`로 직접 노출합니다. npm 패키지는 `vharness/.tools/navigation/`, uv 환경은 `vharness/.tools/uv/`, 실행 파일은 `vharness/.tools/bin/`에 설치합니다. `.tools/`는 Git에서 제외됩니다. 절대 경로가 있으므로 환경을 복사하지 말고 해당 워크스페이스에서 다시 설치하세요.
 - 워크스페이스 루트와 바로 아래 프로젝트에서 언어 설정을 찾습니다. Pyright와 TypeScript 언어 서버를 설치하고 `go.mod`/`go.work`가 있으면 `gopls`도 설치합니다. 프로젝트 추가 후 `npm run setup:tools`를 다시 실행하세요.
-- Python 프로젝트(`pixi.toml` 포함)에서는 Pyright용 `python`과 `ruff`를 **각각** `.venv/bin` → `.pixi/envs/dev/bin` → `.pixi/envs/default/bin` 순서로 찾습니다. 환경을 만들거나 바꿨다면 `npm run setup:tools`로 하네스가 관리하는 Pyright 설정을 갱신하세요. 기존 사용자 지정 `codenav` 설정은 덮어쓰지 않습니다.
+- Python 프로젝트(`pixi.toml` 포함)에서는 Pyright용 `python`과 `ruff`를 **각각** `.venv/bin` → `.pixi/envs/dev/bin` → `.pixi/envs/default/bin` 순서로 찾습니다. 환경을 만들거나 바꿨다면 `npm run setup:tools`로 하네스가 관리하는 Pyright 설정을 갱신하세요. 사용자 지정 서버 정의도 교체합니다.
 - `npm run check:tools`는 설치·등록 경로만 확인합니다. 프로젝트에 Ruff 설정이 있지만 실행 파일이 없으면 `WARN`만 표시합니다. ESLint나 필수 도구가 없으면 검사가 실패합니다. 프로젝트 의존성은 자동 설치하지 않으므로 각 저장소의 잠금 파일과 환경에 맞춰 설치하세요(예: Pixi `dev` 환경은 `pixi install -e dev`, uv는 `uv sync --frozen`). MCP 연결은 워크스페이스에서 `opencode mcp list`로 확인하세요.
 
 - `codenav`: [lsp-mcp-server](https://github.com/ProfessioneIT/lsp-mcp-server) `1.1.28`. 정의·참조·파일/워크스페이스 심볼·진단만 허용합니다. 절대 경로와 1부터 시작하는 행·열을 사용합니다. 파일을 먼저 조회하면 언어 서버가 시작됩니다. 워크스페이스 심볼은 실행 중인 서버의 의존성도 포함할 수 있습니다.
@@ -292,7 +290,7 @@ LSP 설정은 `workspace/opencode-harness/data/navigation/lsp-mcp/config.json`, 
 - 역할별 읽기·보고 분량은 **권장 기준**입니다. 예를 들어 `worker`의 기준은 큰 파일 첫 조회 100줄, 결과 보고 20줄, 검사당 로그 8줄입니다. 필요한 추가 읽기, 판정 근거, 정확한 오류 메시지, 제약·실패·미검증 사항이 분량보다 우선합니다. 설정의 `steps`와 권한은 강제됩니다.
 - 이미 읽은 내용은 재사용하되 변경·누락이 의심되면 해당 심볼·구간·diff를 다시 봅니다. 긴 로그는 결과와 실패 사례, 진단에 필요한 발췌를 남기고 인계에는 결정, 변경 경로, 근거, 남은 위험과 다음 작업을 전달합니다. 압축 뒤 불확실한 실행 결과부터 확인하고 부작용이 있는 동작은 반복하지 않습니다.
 - 여러 저장소에 걸친 정보나 낯선 프로젝트 지식이 필요할 때만 워크스페이스 루트의 `.agent/knowledge/INDEX.md`에서 시작해 관련 링크만 읽습니다. 지도가 없거나 읽을 수 없거나 최신 코드와 다르면 코드를 따릅니다. 지도는 선택 사항이며 설치 대상이 아닙니다.
-- **실시간 지식 갱신**: 도구 설명에 `Optional inventory`가 있을 때만 `harness_repos`에 예를 들어 `{"inventory":["opencode-harness"]}`를 전달합니다. 호출 시점의 체크아웃 목록과 선택한 저장소의 주요 파일 후보, `package.json`의 정해진 검사·빌드 스크립트 이름만 반환합니다. `read` 권한과 호출자 위치를 적용하고 128 KiB를 넘는 매니페스트나 링크는 건너뜁니다. 스크립트 내용을 출력하거나 실행하지 않습니다. 이름만으로 안전한 검사라고 판단하지 마세요.
+- **실시간 지식 갱신**: 도구 설명에 `Optional inventory`가 있을 때만 `harness_repos`에 예를 들어 `{"inventory":["vharness"]}`를 전달합니다. 호출 시점의 체크아웃 목록과 선택한 저장소의 주요 파일 후보, `package.json`의 정해진 검사·빌드 스크립트 이름만 반환합니다. `read` 권한과 호출자 위치를 적용하고 128 KiB를 넘는 매니페스트나 링크는 건너뜁니다. 스크립트 내용을 출력하거나 실행하지 않습니다. 이름만으로 안전한 검사라고 판단하지 마세요.
 - 지도와 조회 결과를 대조하되 `skipped`·`unknown`·`truncated`는 삭제 근거가 아닙니다. 수동 문서나 서비스 간 계약은 자동으로 덮어쓰지 않습니다. 실제 연결은 양쪽 코드에서 확인하세요.
 - 프롬프트 변경은 재설치 없이 새 세션에 적용됩니다. 토큰 절감량은 측정하지 않았습니다.
 
@@ -408,24 +406,11 @@ rm -f -- data/harness.db data/harness.db-wal data/harness.db-shm data/harness.db
 ## 세부 문서
 
 <details>
-<summary><strong>설치 범위, 업데이트 및 백업·복원</strong></summary>
+<summary><strong>설치 범위와 실패 복구</strong></summary>
 
-### 교체 범위
-- `npm run setup` 대상은 `../opencode.jsonc`와 `../.agent/` 아래 `style.md`, `protocol.md`, `roles/*.md`(8개), `templates/*.md`(5개) **총 16개**입니다. 기존 설정을 병합하지 않고 백업 후 교체합니다.
-- `config/.agent/roles/qa.md`는 더 이상 관리 대상이 아니며 참조되지 않는 폐기 표시 원본으로만 남습니다. 기존 `.agent/roles/qa.md` 링크나 사용자 파일은 만들지도, 바꾸지도, 삭제하지도 않습니다.
-- `.agent/plans/`, `.review/`, 목록 밖 파일·링크, 다른 저장소·전역 설정·통계 DB는 건드리지 않습니다.
-- 올바른 상대 링크는 다시 쓰지 않으며, 다른 이름의 clone·상위 `opencode.json`·충돌 디렉터리·하드 링크가 있으면 빌드 전에 중단합니다.
-
-### 수정과 업데이트
-- 링크를 통해 저장하면 `config/` 원본이 바뀝니다. 직접 `config/`에서 수정하세요.
-- `config/` 내용 변경은 재설치 없이 반영됩니다(감시 누락 시 TUI `/reload`).
-- 플러그인 코드(`src/`)·의존성·관리 파일 목록이 바뀌면 모든 호스트를 중지하고 `npm run setup`을 다시 실행합니다. 빌드 대상은 `scripts/install.ts`의 모듈 목록을 따르며 `git-tools.ts`, `inspect.ts`, `patch.ts`를 포함합니다.
-- `npm run setup`(`node scripts/install.ts --apply`)은 사전 검사 → 임시 폴더에서 `npm ci --ignore-scripts` 및 TypeScript 빌드 → 재검사 → `node_modules/`·`dist/` 교체 → 링크 생성 순으로 동작합니다. 빌드 실패 시 기존 설치를 유지합니다.
-
-### 백업과 복원
-- 변경이 발생하면 `../.opencode-harness-XXXXXX/`(`0700`)에 `changes.json`과 교체 전 원본(`.before`)을 보관합니다. 개인 설정이 포함될 수 있으므로 공개/커밋하지 마세요.
-- 설치 중 오류가 나면 역순 복구를 시도합니다(원자적 교체는 아니므로 `Rollback incomplete` 시 `changes.json`과 대조 필요).
-- 수동 복원 시 모든 호스트를 중지한 뒤, 최근 백업부터 역순으로 `changes.json`의 `file`/`link`를 확인하고 `replace`는 `.before`를 원래 위치로 이동(`mv -T`), `create`는 링크만 `unlink`합니다. 프롬프트부터 처리하고 `../opencode.jsonc`를 마지막에 복원하세요.
+- `../.agent/`의 `style.md`, `protocol.md`, 정해진 역할 8개와 양식 5개는 사용자 수정 파일·끊긴 링크도 교체합니다. `../opencode.jsonc`는 하네스 링크만 갱신합니다. 옛 `roles/qa.md`는 하네스 원본을 가리키는 링크만 제거합니다. 계획, 지식 지도, 그 밖의 사용자 파일은 유지합니다.
+- `node_modules/`, `dist/`, `.tools/`를 새로 만듭니다. 이전 도구 설정 `data/navigation/lsp-mcp/config.json`만 제거하며 `data/`의 통계 DB와 WAL 등은 열거나 복사하거나 이동하지 않습니다. 소스·Git 이력은 건드리지 않습니다. 관리 디렉터리가 링크이거나 소유자가 다르면 중단합니다.
+- `scripts/install.ts`는 사전 검사 후 임시 폴더에서 `npm ci --ignore-scripts`와 TypeScript 빌드를 실행합니다. 기존 생성물을 임시 보관하고 도구 설치·링크 갱신이 성공하면 마지막에 MCP 설정을 반영합니다. 오류가 나면 역순으로 복원합니다. 성공 시 임시 폴더를 정리합니다. 강제 종료된 경우 호스트를 닫은 채 같은 명령으로 다시 설치하세요. 복원 실패 경고가 있으면 표시된 임시 경로를 보존하고 확인하세요.
 
 </details>
 
@@ -496,12 +481,12 @@ OpenCode 2.5.1 기본값과 `config/workspace.jsonc`를 합친 결과입니다. 
 <summary><strong>DB 업그레이드, H2 이전 및 개발 검증</strong></summary>
 
 ### 기존 clone DB 업그레이드
-통계 변경을 적용하려면 이 clone을 사용하는 모든 OpenCode 호스트를 중지하고 clone 루트에서 `npm run setup`을 실행한 뒤 호스트를 다시 엽니다. 첫 조회/기록 시 없는 테이블(`samples`, `usage_sessions`, `usage_events`, `task_owners`, `task_marks`, `task_profiles`, `task_builds`, `review_lessons`, `pending_escalations`, `non_worker_starts`, `task_runs`, `step_times`, `rework_times`, `solo_tasks`, `compactions`, `failure_causes`)과 인덱스를 자동 추가하며 기존 기록은 보존합니다(DB 삭제 불필요). 회차 중복 방지용 `task_runs`에는 원본 세션·메시지 ID가 아닌 해시와 종류·회차를 기록하고, 해당 라벨 삭제 시 함께 지웁니다.
+통계 변경을 적용하려면 이 clone을 사용하는 모든 OpenCode 호스트를 중지하고 clone 루트에서 `npm run setup:all`을 실행한 뒤 호스트를 다시 엽니다. 첫 조회/기록 시 없는 테이블(`samples`, `usage_sessions`, `usage_events`, `task_owners`, `task_marks`, `task_profiles`, `task_builds`, `review_lessons`, `pending_escalations`, `non_worker_starts`, `task_runs`, `step_times`, `rework_times`, `solo_tasks`, `compactions`, `failure_causes`)과 인덱스를 자동 추가하며 기존 기록은 보존합니다(DB 삭제 불필요). 회차 중복 방지용 `task_runs`에는 원본 세션·메시지 ID가 아닌 해시와 종류·회차를 기록하고, 해당 라벨 삭제 시 함께 지웁니다.
 
-`task_builds`와 `review_lessons`에는 해시·고정 ID·횟수·회차만 남깁니다. 경로·명령·지적 원문은 저장하지 않습니다. 프로젝트 ID·정규 경로·실행 디렉터리·워크스페이스 ID로 구분한 범위별 최근 128개 세션 트리에서 벗어나면 소유자·라벨과 함께 삭제됩니다. 과거 데이터는 소급하지 않습니다. 이전 버전으로 돌아갈 때도 호스트를 중지하고 해당 버전으로 다시 `npm run setup`하면 됩니다. 추가 테이블을 직접 삭제할 필요가 없습니다.
+`task_builds`와 `review_lessons`에는 해시·고정 ID·횟수·회차만 남깁니다. 경로·명령·지적 원문은 저장하지 않습니다. 프로젝트 ID·정규 경로·실행 디렉터리·워크스페이스 ID로 구분한 범위별 최근 128개 세션 트리에서 벗어나면 소유자·라벨과 함께 삭제됩니다. 과거 데이터는 소급하지 않습니다. 이전 버전으로 돌아갈 때도 호스트를 중지하고 해당 버전으로 다시 `npm run setup:all`하면 됩니다. 추가 테이블을 직접 삭제할 필요가 없습니다.
 
 ### H2 통계 이전 (선택, 1회성)
-1. 이 clone을 쓰는 모든 호스트를 중지하고 `npm run setup`을 완료합니다.
+1. 이 clone을 쓰는 모든 호스트를 중지하고 `npm run setup:all`을 완료합니다.
 2. 호스트를 다시 열기 전에 `node scripts/migrate-h2.ts`를 실행합니다. 대상 DB나 보조 파일이 이미 있으면 중단합니다.
 3. `${XDG_DATA_HOME:-$HOME/.local/share}/opencode-harness/harness.db`를 읽기 전용으로 열어 커밋된 `samples`만 새 DB로 복사합니다.
 
@@ -513,7 +498,7 @@ npm test
 npm test -- test/install.test.ts  # 한 파일만
 bun --no-install test/bun-smoke.ts  # Bun 필요
 ```
-- `npm test`는 `src/`를 한 번 임시 빌드하고 Vitest로 `test/*.test.ts`를 파일마다 별도 프로세스에서 실행합니다. Vitest는 개발 의존성이며 `npm run setup`도 빌드 시 개발 의존성을 함께 내려받습니다.
+- `npm test`는 `src/`를 한 번 임시 빌드하고 Vitest로 `test/*.test.ts`를 파일마다 별도 프로세스에서 실행합니다. Vitest는 개발 의존성이며 `npm run setup:all`도 빌드 시 개발 의존성을 함께 내려받습니다.
 - `npm run typecheck`는 소스와 스크립트, 평가, 테스트까지 검사합니다. `npm run build`는 `src/`만 `dist/`에 출력하므로 실행 중인 호스트의 설치 폴더에서는 실행하지 마세요.
 - `npm run lint`는 파일을 변경하지 않습니다. `npm run format`은 `scripts/`, `eval/*.ts`, `test/`, 루트의 `*.config.ts`만 Biome으로 다시 씁니다. `npm run format:all`은 같은 범위에 `src/`를 더해 검사만 하고 파일을 변경하지 않습니다.
 - 테스트는 임시 빌드·격리된 DB와 테스트용 Git 저장소를 사용하며 설치된 `dist/`를 건드리지 않습니다. 위 Bun 검사는 임시 복사본에서 플러그인 로딩·도구 등록·교훈 ID·빌드 ID·반복 실패 경고·DB 재연결·TUI 조회를 확인합니다.

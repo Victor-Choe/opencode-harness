@@ -72,7 +72,7 @@ export function agents() {
 // from the working checkout or copy an existing database into a test.
 export function clone() {
   const temp = mkdtempSync(join(process.cwd(), ".fixtures-test-"))
-  const root = join(temp, "opencode-harness")
+  const root = join(temp, "vharness")
   mkdirSync(root, { mode: 0o700 })
   for (const file of ["package.json", "scripts/migrate-h2.ts", "scripts/install.ts"]) cpSync(file, join(root, file))
   for (const name of [

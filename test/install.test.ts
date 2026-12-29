@@ -1,4 +1,6 @@
 import assert from "node:assert/strict"
+import { DatabaseSync } from "node:sqlite"
+import { createHash } from "node:crypto"
 import { execFileSync, spawnSync } from "node:child_process"
 import fs, {
   cpSync,
@@ -20,7 +22,7 @@ import { test, vi, type TestContext } from "vitest"
 import { fileURLToPath } from "node:url"
 import { Host } from "@opencode/plugin/host"
 import { localSource } from "@opencode/plugin/source"
-import { install, managed, preflight } from "../scripts/install.ts"
+import { install, managed, preflight, navigationPaths } from "../scripts/install.ts"
 import { build, clone } from "./fixture.ts"
 
 const { collector }: typeof import("../src/metrics.js") = await import(join(build, "metrics.js"))
@@ -48,7 +50,7 @@ function links(parent: string) {
   for (const file of files) {
     const path = join(parent, file)
     assert.ok(!isAbsolute(readlinkSync(path)))
-    assert.equal(realpathSync(path), join(parent, "opencode-harness", source(file)))
+    assert.equal(realpathSync(path), join(parent, "vharness", source(file)))
   }
 }
 
@@ -85,11 +87,11 @@ function resolveConfig(start: string, parent: string) {
       .replace(/^\s*\/\/.*$/gm, "")
       .replace(/,(\s*[}\]])/g, "$1"),
   )
-  assert.deepEqual(info.plugins, ["./opencode-harness"])
+  assert.deepEqual(info.plugins, ["./vharness"])
   const plugin = localSource(info.plugins[0] ?? "", base)
   assert.ok(plugin)
   const directory = fileURLToPath(plugin)
-  assert.equal(directory, join(parent, "opencode-harness"))
+  assert.equal(directory, join(parent, "vharness"))
   const paths = Host.resolve({ directory })
   for (const [key, name] of [
     ["server", "index"],
@@ -771,10 +773,10 @@ test("resolved config has no qa agent, route, permission or labeling guidance", 
   assert.ok(instructions)
   assert.doesNotMatch(instructions, /OUTCOME_TASK/)
   assert.match(task, /## REVIEW <id> → reviewer[\s\S]*- OUTCOME_TASK\?: <covered tasks>/)
-  assert.match(read(join(parent, "opencode-harness", source(qa))), /^> Deprecated:/)
+  assert.match(read(join(parent, "vharness", source(qa))), /^> Deprecated:/)
 })
 
-test("setup preview distinguishes conflicting JSON from JSONC replacement without touching either", t => {
+test("setup refuses both unmanaged JSON and JSONC without touching either", t => {
   const { root, parent } = workspace(t)
   const home = `${parent}-home`
   const preview = () =>
@@ -793,31 +795,29 @@ test("setup preview distinguishes conflicting JSON from JSONC replacement withou
   assert.equal(read(json), "private-json")
   rmSync(json)
   assert.equal(JSON.parse(read(join(root, "package.json"))).scripts["check:setup"], "node scripts/install.ts --check")
+  assert.match(preview().stderr, /Conflicting config/)
+  assert.equal(read(join(parent, config)), "private-jsonc")
+  rmSync(join(parent, config))
   const { stdout, stderr, status } = preview()
   assert.equal(status, 0)
-  assert.match(stderr, /backs up and replaces opencode\.jsonc.*NOT merged/)
+  assert.ok(!stdout.includes(home))
   assert.ok(stdout.includes(join(parent, ".opencode/opencode.jsonc")))
-  assert.ok(
-    stdout.includes(join(home, ".local/share/opencode-harness/navigation/node_modules/lsp-mcp-server/dist/index.js")),
-  )
-  assert.ok(stdout.includes(join(home, ".local/share/opencode-harness/bin/ast-grep-server")))
-  assert.ok(stdout.includes(join(root, "data/navigation/lsp-mcp/config.json")))
+  assert.ok(stdout.includes(join(root, ".tools/navigation/node_modules/lsp-mcp-server/dist/index.js")))
+  assert.ok(stdout.includes(join(root, ".tools/bin/ast-grep-server")))
+  assert.ok(stdout.includes(join(root, ".tools/lsp-mcp/config.json")))
   assert.doesNotMatch(stdout + stderr + conflict.stderr, /private-json/)
-  assert.equal(read(join(parent, config)), "private-jsonc")
-  assert.deepEqual(readdirSync(parent).sort(), ["opencode-harness", config])
+  assert.deepEqual(readdirSync(parent), ["vharness"])
 })
 
 test("dry run is read-only; linked workspace survives relocation, including clone and config descendants", t => {
   const { root, parent } = workspace(t)
   assert.ok(!existsSync(config) && !existsSync(join("config", config)))
   const check = execFileSync(process.execPath, ["scripts/install.ts", "--check"], { cwd: root, encoding: "utf8" })
-  assert.match(check, /opencode.jsonc: create -> opencode-harness\/config\/workspace.jsonc/)
-  assert.deepEqual(readdirSync(parent), ["opencode-harness"])
+  assert.match(check, /opencode.jsonc: create -> vharness\/config\/workspace.jsonc/)
+  assert.deepEqual(readdirSync(parent), ["vharness"])
   write(join(root, "config/.agent/unlisted.md"), "not managed")
-  const backup = install(root, noop)
-  assert.ok(backup)
+  install(root, noop)
   assert.ok(!existsSync(join(parent, ".agent/unlisted.md")))
-  assert.equal(JSON.parse(read(join(backup, "changes.json"))).length, files.length)
   links(parent)
   write(join(root, source(".agent/roles/lead.md")), "updated after pull")
   assert.equal(read(join(parent, ".agent/roles/lead.md")), "updated after pull")
@@ -827,7 +827,7 @@ test("dry run is read-only; linked workspace survives relocation, including clon
   renameSync(parent, moved)
   t.onTestFinished(() => rmSync(moved, { recursive: true, force: true }))
   links(moved)
-  for (const name of [".", "sibling", "sibling/packages/deep", "opencode-harness", "opencode-harness/config/.agent"]) {
+  for (const name of [".", "sibling", "sibling/packages/deep", "vharness", "vharness/config/.agent"]) {
     const start = join(moved, name)
     mkdirSync(start, { recursive: true })
     const { agents, default_agent, experimental, policies } = resolveConfig(start, moved)
@@ -853,112 +853,140 @@ test("dry run is read-only; linked workspace survives relocation, including clon
   }
 })
 
-test("installer manages 16 targets and leaves legacy qa.md links and user-owned files untouched", t => {
-  // Fresh install creates the managed links and does not create qa.md.
-  const fresh = workspace(t)
-  assert.equal(preflight(fresh.root).entries.length, 16)
-  install(fresh.root, noop)
-  links(fresh.parent)
-  assert.ok(!existsSync(join(fresh.parent, qa)))
-  assert.equal(readdirSync(join(fresh.parent, ".agent/roles")).length, 8)
-
-  // Existing old qa.md link survives with the same inode and target.
-  const linked = workspace(t)
-  const linkPath = join(linked.parent, qa)
-  mkdirSync(dirname(linkPath), { recursive: true })
-  const target = "../../opencode-harness/config/.agent/roles/qa.md"
-  symlinkSync(target, linkPath)
-  const beforeLink = lstatSync(linkPath)
-  const backupLink = install(linked.root, noop)
-  assert.ok(backupLink)
-  assert.equal(readlinkSync(linkPath), target)
-  assert.equal(lstatSync(linkPath).ino, beforeLink.ino)
-  assert.equal(read(linkPath), read(join(linked.root, source(qa))))
-  assert.ok(!JSON.parse(read(join(backupLink, "changes.json"))).some((item: { file: string }) => item.file === qa))
-
-  // User-owned qa.md file is not replaced, backed up or deleted.
-  const owned = workspace(t)
-  const ownedPath = join(owned.parent, qa)
-  write(ownedPath, "user owned")
-  const beforeOwned = lstatSync(ownedPath)
-  const backupOwned = install(owned.root, noop)
-  assert.ok(backupOwned)
-  assert.ok(lstatSync(ownedPath).isFile())
-  assert.equal(lstatSync(ownedPath).ino, beforeOwned.ino)
-  assert.equal(read(ownedPath), "user owned")
-  assert.ok(!JSON.parse(read(join(backupOwned, "changes.json"))).some((item: { file: string }) => item.file === qa))
-})
-
-test("migration backs up all original files with user-owned legacy QA untouched; rerun preserves links and unrelated data", t => {
+test("reinstall replaces managed files, broken links and stale outputs but preserves unrelated files and all WAL history", t => {
   const { root, parent } = workspace(t)
-  // Same H2 layout and configuration, synthetic local-only comment and user-owned QA.
-  for (const name of files) cpSync(join(root, source(name)), join(parent, name))
-  const original = read(join(parent, config)).replace('"$schema"', '// local\n  "$schema"')
-  write(join(parent, config), original)
-  write(join(parent, qa), "local QA")
-  for (const file of [".agent/plans/keep.md", ".agent/roles/other.md", ".opencode-harness-old/config.before"])
-    write(join(parent, file), "untouched")
-  symlinkSync("missing", join(parent, ".agent/unrelated"))
-  const backup = install(root, noop)
-  assert.ok(backup)
-  assert.equal(dirname(backup), parent)
-  assert.equal(lstatSync(backup).mode & 0o777, 0o700)
-  for (const file of files) {
-    const expected = file === config ? original : read(source(file))
-    assert.equal(read(join(backup, file + ".before")), expected)
+  const { base, local } = navigationPaths(parent)
+  const keep = [
+    ".agent/plans/keep.md",
+    ".agent/knowledge/index.md",
+    ".agent/roles/custom.md",
+    ".agent/templates/user.md",
+    "outside",
+    "vharness/data/other.db",
+    "vharness/data/harness.db-journal.fixture",
+    "vharness/.git/fixture",
+    "vharness/src/edited.ts",
+  ]
+  for (const f of keep) write(join(parent, f), "unchanged")
+  const dir = join(root, "data"),
+    db = new DatabaseSync(join(dir, "harness.db"))
+  t.onTestFinished(() => db.close())
+  db.exec(
+    "PRAGMA journal_mode=WAL;PRAGMA wal_autocheckpoint=0;CREATE TABLE history(id);INSERT INTO history VALUES(1),(2)",
+  )
+  assert.ok(lstatSync(join(dir, "harness.db-wal")).size > 0)
+  const hashes = () =>
+    [
+      ...keep.map(f => join(parent, f)),
+      ...readdirSync(dir)
+        .filter(f => f !== "navigation")
+        .map(f => join(dir, f)),
+    ].map(f => createHash("sha256").update(readFileSync(f)).digest("hex"))
+  const before = hashes()
+  const outside = join(parent, "outside")
+  const compile = (_: string, stage: string) => {
+    for (const f of ["dist", "node_modules"]) write(join(stage, f, "current"), "ok")
+    return ["dist", "node_modules"]
   }
-  links(parent)
-  assert.equal(read(join(parent, qa)), "local QA")
-  assert.ok(!existsSync(join(backup, qa + ".before")))
-  assert.equal((read(join(parent, config)).match(/\.\/opencode-harness/g) ?? []).length, 1)
-  const names = readdirSync(parent)
-  const plan = preflight(root)
-  assert.ok(plan.entries.every(item => item.action === "unchanged"))
-  assert.equal(install(root, noop), undefined)
-  assert.deepEqual(preflight(root), plan)
-  assert.deepEqual(readdirSync(parent), names)
-  assert.equal(readlinkSync(join(parent, ".agent/unrelated")), "missing")
-  for (const file of [".agent/plans/keep.md", ".agent/roles/other.md", ".opencode-harness-old/config.before"])
-    assert.equal(read(join(parent, file)), "untouched")
+  const provision = () => {
+    write(join(base, "current"), "ok")
+    return "{}"
+  }
+  for (let i = 0; i < 2; i++) {
+    if (i) {
+      for (const f of [".agent/style.md", ".agent/protocol.md", ".agent/roles/lead.md", config]) rmSync(join(parent, f))
+      write(join(parent, ".agent/style.md"), "custom")
+      symlinkSync("broken", join(parent, ".agent/protocol.md"))
+      symlinkSync(outside, join(parent, ".agent/roles/lead.md"))
+      symlinkSync("opencode-harness/config/workspace.jsonc", join(parent, config))
+      symlinkSync("../../vharness/config/.agent/roles/qa.md", join(parent, qa))
+      for (const f of ["dist", "node_modules", ".tools"]) symlinkSync(outside, join(root, f, "stale"))
+      write(local, "old")
+    }
+    const legacy = join(dir, "navigation/lsp-mcp/config.json")
+    write(legacy, "old")
+    install(root, compile, provision)
+    assert.ok(!existsSync(legacy))
+    links(parent)
+    assert.equal(read(local), "{}")
+    for (const f of ["dist", "node_modules", ".tools"]) assert.deepEqual(readdirSync(join(root, f)), ["current"])
+    assert.ok(!lstatSync(join(parent, qa), { throwIfNoEntry: false }))
+    assert.deepEqual(hashes(), before)
+    assert.ok(!readdirSync(root).some(f => f.startsWith(".fixtures-build-")))
+  }
+  assert.deepEqual(
+    db
+      .prepare("SELECT id FROM history ORDER BY id")
+      .all()
+      .map(row => row.id),
+    [1, 2],
+  )
 })
 
-test("divergent contents and stale leaf links are replaced without following their targets", t => {
-  const { parent, root } = workspace(t)
-  const outside = join(parent, "private")
-  write(outside, "unmodified")
-  write(join(parent, ".agent/roles/lead.md"), "completely different")
-  symlinkSync(outside, join(parent, config))
-  symlinkSync("broken", join(parent, ".agent/style.md"))
-  const backup = install(root, noop)
-  assert.ok(backup)
-  links(parent)
-  assert.equal(read(outside), "unmodified")
-  assert.equal(readlinkSync(join(backup, config + ".before")), outside)
-  assert.equal(readlinkSync(join(backup, ".agent/style.md.before")), "broken")
-  assert.equal(read(join(backup, ".agent/roles/lead.md.before")), "completely different")
+test("retired qa only removes harness links; no unrelated root config link is replaced", t => {
+  const { parent, root } = workspace(t),
+    path = join(parent, qa)
+  write(path, "user")
+  install(root, noop)
+  assert.equal(read(path), "user")
+  rmSync(path)
+  symlinkSync("other", path)
+  install(root, noop)
+  assert.equal(readlinkSync(path), "other")
   rmSync(join(parent, config))
-  write(join(parent, config), '{"plugins":["old"],"model":"other"}')
-  const next = install(root, noop)
-  assert.ok(next)
-  assert.equal(read(join(next, config + ".before")), '{"plugins":["old"],"model":"other"}')
-  assert.deepEqual(
-    JSON.parse(read(join(next, "changes.json"))).map((item: { file: string }) => item.file),
-    [config],
+  symlinkSync("outside", join(parent, config))
+  assert.throws(() => install(root, noop), /Conflicting config/)
+  assert.equal(readlinkSync(join(parent, config)), "outside")
+})
+
+test("tool failure restores previous trees; a retry tolerates interrupted installation remnants", t => {
+  const { parent, root } = workspace(t),
+    { base, local } = navigationPaths(parent)
+  write(join(base, "old"), "tools")
+  write(local, "user")
+  write(join(root, "node_modules/old"), "dependencies")
+  const old = read(join(root, "dist/index.js"))
+  const compile = (_: string, stage: string) => {
+    write(join(stage, "dist/index.js"), "new")
+    write(join(stage, "node_modules/new"), "dependencies")
+    return ["dist", "node_modules"]
+  }
+  assert.throws(
+    () =>
+      install(root, compile, () => {
+        write(join(base, "partial"), "failed")
+        throw new Error("tool failure")
+      }),
+    /tool failure/,
   )
+  assert.equal(read(join(root, "dist/index.js")), old)
+  assert.equal(read(join(base, "old")), "tools")
+  assert.equal(read(local), "user")
+  assert.equal(read(join(root, "node_modules/old")), "dependencies")
+  renameSync(join(root, "node_modules"), join(root, ".fixtures-build-interrupted"))
+  write(join(base, "partial"), "failed")
+  install(root, compile, () => "{}")
   links(parent)
+  assert.equal(read(join(root, "dist/index.js")), "new")
+  assert.deepEqual(readdirSync(base), [])
 })
 
 test("unsafe ancestors, linked sources, directory collisions and alternate configs stop before build", t => {
   for (const file of [
     ".agent",
     ".agent/roles",
+    ".agent/templates",
+    ".opencode",
+    "vharness/data",
+    "vharness/data/navigation",
+    "vharness/.tools",
     "opencode.json",
-    "opencode-harness/config",
-    "opencode-harness/config/.agent",
-    "opencode-harness/config/.agent/style.md",
-    "opencode-harness/dist",
-    "opencode-harness/node_modules",
-    "opencode-harness/opencode.jsonc",
+    "vharness/config",
+    "vharness/config/.agent",
+    "vharness/config/.agent/style.md",
+    "vharness/dist",
+    "vharness/node_modules",
+    "vharness/opencode.jsonc",
   ]) {
     const { parent, root } = workspace(t)
     const path = join(parent, file)
@@ -966,10 +994,12 @@ test("unsafe ancestors, linked sources, directory collisions and alternate confi
     mkdirSync(dirname(path), { recursive: true })
     if (existsSync(path)) renameSync(path, outside)
     else mkdirSync(outside)
+    if (lstatSync(outside).isDirectory()) write(join(outside, "keep"), "unchanged")
     symlinkSync(outside, path)
     assert.throws(() => install(root, () => assert.fail("must not compile")), /Unsafe|Conflicting/)
     assert.ok(!existsSync(join(parent, config)))
     assert.equal(readlinkSync(path), outside)
+    if (lstatSync(outside).isDirectory()) assert.equal(read(join(outside, "keep")), "unchanged")
   }
   for (const conflict of ["opencode.json", config, ".agent/roles/lead.md"]) {
     const { parent, root } = workspace(t)
@@ -981,6 +1011,16 @@ test("unsafe ancestors, linked sources, directory collisions and alternate confi
   }
 })
 
+test("foreign-owned output blocks installation before compilation", t => {
+  const { root } = workspace(t)
+  const path = join(root, "dist/index.js")
+  const original = lstatSync(path)
+  const real = fs.lstatSync
+  vi.spyOn(fs, "lstatSync").mockImplementation(((file: string, options: Parameters<typeof fs.lstatSync>[1]) =>
+    file === path ? Object.assign(original, { uid: original.uid + 1 }) : real(file, options)) as typeof fs.lstatSync)
+  assert.throws(() => install(root, () => assert.fail("must not build")), /Unsafe owner/)
+})
+
 test("rejects hardlinks, renamed clones, unmanaged references and non-local plugin paths", t => {
   const { root, parent } = workspace(t)
   linkSync(join(root, "package.json"), join(parent, config))
@@ -990,11 +1030,12 @@ test("rejects hardlinks, renamed clones, unmanaged references and non-local plug
   const original = read(file)
   for (const invalid of [
     original.replace("{file:.agent/style.md}", "{file:unexpected.md}"),
-    original.replace("./opencode-harness", "opencode-harness"),
+    original.replace("./vharness", "vharness"),
   ]) {
     write(file, invalid)
     assert.throws(() => install(root, noop), /Unexpected workspace/)
   }
+  assert.throws(() => preflight(`${root}/../vharness`), /Unsafe installation location/)
   const renamed = join(parent, "renamed")
   renameSync(root, renamed)
   assert.throws(() => install(renamed, noop), /Unsafe installation location/)
@@ -1034,8 +1075,8 @@ test("build failure or a workspace edit during compilation cannot disturb the ac
       }),
     /build failed/,
   )
-  assert.deepEqual(readdirSync(parent), ["opencode-harness"])
-  assert.throws(() => install(root, () => write(join(parent, config), "new")), /Workspace changed/)
+  assert.deepEqual(readdirSync(parent), ["vharness"])
+  assert.throws(() => install(root, () => write(join(parent, config), "new")), /Conflicting config/)
   assert.equal(read(join(parent, config)), "new")
   assert.equal(read(path), before)
   assert.ok(!existsSync(join(parent, ".agent")))
@@ -1044,7 +1085,7 @@ test("build failure or a workspace edit during compilation cannot disturb the ac
 test("late link failure restores old regular files, stale links and active build and removes new entries", t => {
   const { parent, root } = workspace(t)
   const path = join(parent, config)
-  write(path, "old config")
+  symlinkSync("opencode-harness/config/workspace.jsonc", path)
   write(join(parent, ".agent/style.md"), "old style")
   symlinkSync("missing", join(parent, ".agent/protocol.md"))
   const output = join(root, "dist/index.js")
@@ -1057,11 +1098,11 @@ test("late link failure restores old regular files, stale links and active build
     () =>
       install(root, (_, stage) => {
         write(join(stage, "dist/index.js"), "replacement")
-        return ["dist/index.js"]
+        return ["dist"]
       }),
     /injected failure/,
   )
-  assert.equal(read(path), "old config")
+  assert.equal(readlinkSync(path), "opencode-harness/config/workspace.jsonc")
   assert.equal(read(join(parent, ".agent/style.md")), "old style")
   assert.equal(readlinkSync(join(parent, ".agent/protocol.md")), "missing")
   assert.deepEqual(readdirSync(join(parent, ".agent")).sort(), ["protocol.md", "style.md"])

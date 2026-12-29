@@ -3,18 +3,19 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { join } from "node:path"
 import { test, vi } from "vitest"
 import { parse } from "jsonc-parser"
-import { mergeServers, projects, setup } from "../scripts/tools.ts"
+import { mergeServers, projects, checkTools, serverDefaults } from "../scripts/tools.ts"
 
-test("portable MCP setup preserves local JSONC, including existing server overrides", () => {
+test("wholesale MCP replacement preserves local JSONC, unrelated servers and comments", () => {
   const before = `{
     // My workspace
-    "mcp": { "servers": { "astgrep": { "enabled": false }, "custom": { "type": "remote" }, } },
+    "mcp": { "servers": { "astgrep": { /* keep this */ "enabled": false }, "custom": { "type": "remote" }, } },
   }`
   const servers = { astgrep: { codemode: false }, codenav: { codemode: false } }
   const result = mergeServers(before, servers)
   assert.match(result, /\/\/ My workspace/)
+  assert.match(result, /keep this/)
   assert.deepEqual(parse(result).mcp.servers, {
-    astgrep: { enabled: false },
+    astgrep: servers.astgrep,
     custom: { type: "remote" },
     codenav: servers.codenav,
   })
@@ -91,15 +92,29 @@ test("missing declared Ruff only warns, but missing ESLint still fails check", t
   writeFileSync(join(root, "api/pixi.toml"), '[dependencies]\nruff = "*"')
   const warnings = vi.spyOn(console, "warn").mockImplementation(() => {})
   vi.spyOn(console, "log").mockImplementation(() => {})
-  assert.equal(setup(root, root, false), true)
+  assert.equal(checkTools(root), true)
   assert.equal(warnings.mock.calls.length, 2)
   assert.match(warnings.mock.calls[0]?.[0], /Ruff/)
   for (const name of ["codenav", "astgrep"] as const) {
     const disabled = { ...servers, [name]: { ...servers[name], disabled: true } }
     writeFileSync(local, JSON.stringify({ mcp: { servers: disabled } }))
-    assert.equal(setup(root, root, false), false)
+    assert.equal(checkTools(root), false)
   }
   writeFileSync(local, JSON.stringify({ mcp: { servers } }))
   writeFileSync(join(root, "package.json"), '{"devDependencies":{"eslint":"^9"}}')
-  assert.equal(setup(root, root, false), false)
+  assert.equal(checkTools(root), false)
+})
+
+test("old shared and customized servers are replaced by checkout-local programs", () => {
+  const base = join(process.cwd(), ".tools")
+  const local = serverDefaults(base),
+    previous = serverDefaults("/old/shared")
+  for (const old of [previous, { ...previous, codenav: { command: ["custom"] }, astgrep: { disabled: true } }]) {
+    const initial = JSON.stringify({ other: 42, mcp: { servers: { ...old, untouched: { type: "remote" } } } })
+    const updated = mergeServers(initial, local)
+    assert.deepEqual(parse(updated), { other: 42, mcp: { servers: { ...local, untouched: { type: "remote" } } } })
+    assert.equal(mergeServers(updated, local), updated)
+    assert.ok(!updated.includes("/old/"))
+  }
+  assert.throws(() => mergeServers('{"mcp":{},"mcp":{}}', local), /Ambiguous/)
 })
