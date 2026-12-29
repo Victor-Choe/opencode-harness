@@ -276,6 +276,78 @@ test("only outgoing context gets lookup references; stats retain counts, not pay
   assert.doesNotMatch((await fixture([])).text, /증분 탐색/)
 })
 
+test("spill rewrites oversized lookup output after framing is cleaned in all four request hooks", async () => {
+  type Part = { type: string; name: string; id: string; input?: object; result?: { type: string; value: string } }
+  type Message = { role: string; content: Part[] }
+  type Request = { sessionID: string; system: object[]; messages: Message[] }
+  await fixture([], {
+    check: async (summary, _, hooks) => {
+      const large = "g".repeat(60_000)
+      const before = hooks.get("execute.before")!
+      const after = hooks.get("execute.after")!
+      const kinds = ["context", "compaction", "generate", "title"] as const
+      let seq = 0
+      for (const kind of kinds) {
+        const sessionID = `ses_spill_${kind}`
+        const id = `spill-call-${++seq}`
+        const input = { pattern: "private-spill" }
+        const toolCall = {
+          sessionID, tool: "grep", input, codemode: false, agent: "worker", id, messageID: `msg-${seq}`,
+        }
+        await before(toolCall)
+        const end = {
+          ...toolCall,
+          status: "completed" as const,
+          result: { content: large, metadata: { status: "completed", exit: 0 } },
+        }
+        await after(end)
+        assert.match(end.result.content, /\[Harness:v1:/)
+        const messages: Message[] = [
+          { role: "assistant", content: [{ type: "tool-call", name: "grep", input, id }] },
+          {
+            role: "tool",
+            content: [{ type: "tool-result", name: "grep", id, result: { type: "text", value: end.result.content } }],
+          },
+        ]
+        const original = structuredClone(messages)
+        const request: Request = { sessionID, system: [], messages }
+        await hooks.get(kind)!(request)
+        assert.deepEqual(messages, original)
+        const value = request.messages[1]!.content[0]!.result!.value
+        assert.match(value, /\[Harness spill\]/)
+        assert.doesNotMatch(value, /\[Harness:v1:/)
+        const path = value.match(/Full output: (.+)\n/)![1]!
+        assert.ok(path.startsWith(join(root, "data", "spill") + "/"))
+        const stored = readFileSync(path, "utf8")
+        assert.ok(stored.startsWith(large))
+        assert.doesNotMatch(stored, /\[Harness:v1:/)
+      }
+
+      const sessionID = "ses_spill_order"
+      const input = { pattern: "duplicate" }
+      const calls = ["order-a", "order-b"]
+      const orderMessages: Message[] = [
+        { role: "assistant", content: calls.map(id => ({ type: "tool-call", name: "grep", input, id })) },
+        ...calls.map(id => ({
+          role: "tool",
+          content: [{ type: "tool-result", name: "grep", id, result: { type: "text", value: large } }],
+        })),
+      ]
+      const order: Request = { sessionID, system: [], messages: orderMessages }
+      await hooks.get("context")!(order)
+      const first = order.messages[1]!.content[0]!.result!.value!
+      const second = order.messages[2]!.content[0]!.result!.value!
+      assert.match(first, /\[Harness spill\]/)
+      assert.match(second, /identical visible output/)
+      assert.doesNotMatch(second, /\[Harness spill\]/)
+      assert.ok(readFileSync(first.match(/Full output: (.+)\n/)![1]!, "utf8").startsWith(large))
+      const text = await summary({})
+      assert.match(text, /툴 출력 spill[\s\S]*?적용 요청 5 · 대체 5/)
+      assert.match(text, /증분 탐색[\s\S]*?참조 대체 1/)
+    },
+  })
+})
+
 test("registered tools use the clone parent, respect denials and keep public metric labels", async () => {
   const plan = "test.md",
     plans = join(temp, ".agent/plans")

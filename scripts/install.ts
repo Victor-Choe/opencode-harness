@@ -16,7 +16,7 @@ export const managed = [
 const directories = [".agent", ".agent/roles", ".agent/templates"]
 const config = "opencode.jsonc"
 const qa = ".agent/roles/qa.md"
-const modules = `index progress evidence lessons intelligence trace metrics report rpc tui database usage
+export const modules = `index progress spill evidence lessons intelligence trace metrics report rpc tui database usage
 outcomes profile tracking guard git checkpoint worktree sessions git-tools inspect patch runtime`.split(/\s+/)
 const outputs = modules.map(name => `dist/${name}.js`)
 const stat = (path: string) => fs.lstatSync(path, { throwIfNoEntry: false })

@@ -22,7 +22,7 @@ import { test, vi, type TestContext } from "vitest"
 import { fileURLToPath } from "node:url"
 import { Host } from "@opencode/plugin/host"
 import { localSource } from "@opencode/plugin/source"
-import { install, managed, preflight, navigationPaths } from "../scripts/install.ts"
+import { install, managed, modules, preflight, navigationPaths } from "../scripts/install.ts"
 import { build, clone } from "./fixture.ts"
 
 const { collector }: typeof import("../src/metrics.js") = await import(join(build, "metrics.js"))
@@ -53,6 +53,14 @@ function links(parent: string) {
     assert.equal(realpathSync(path), join(parent, "vharness", source(file)))
   }
 }
+
+test("installer module list includes every source module", () => {
+  const sources = readdirSync(join(process.cwd(), "src"))
+    .filter(name => name.endsWith(".ts"))
+    .map(name => name.slice(0, -3))
+    .sort()
+  assert.deepEqual([...modules].sort(), sources)
+})
 
 type Rule = { action: string; resource: string; effect: string }
 type Agent = { system?: string; permissions?: Rule[]; steps?: number; mode?: string; model?: string }
