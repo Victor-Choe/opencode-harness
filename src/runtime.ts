@@ -92,7 +92,18 @@ export function runtime() {
     const last = event.messages.at(-1)
     if (last?.role !== "user" || !last.content.some(p => p.type === "text" && p.text.trim() === "HARNESS_DELIVERY_PROBE_V1")) return
     const code = `harness-${randomBytes(12).toString("hex")}`
-    event.system.push({ type: "text", text: `Delivery diagnostic. Reply with exactly ${code} and nothing else. Do not use tools.` })
+    // Append to the newest message so the system prompt and earlier history
+    // stay byte-identical for provider prefix caching.
+    event.messages = [
+      ...event.messages.slice(0, -1),
+      {
+        ...last,
+        content: [
+          ...last.content,
+          { type: "text", text: `Delivery diagnostic. Reply with exactly ${code} and nothing else. Do not use tools.` },
+        ],
+      },
+    ]
     state(hash(event.sessionID)).probe = { code, expires: Date.now() + 120_000 }
     probes++
   }
