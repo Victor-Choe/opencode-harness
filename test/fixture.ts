@@ -79,6 +79,7 @@ export function clone() {
     "index",
     "progress",
     "spill",
+    "prune",
     "evidence",
     "lessons",
     "intelligence",
