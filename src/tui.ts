@@ -8,14 +8,14 @@ export default Plugin.define({
       mode: "global",
       commands: [{
         id: `${Stats.id}.stats`,
-        title: "Harness 실행 통계",
+        title: "vharness 실행 통계",
         slash: { name: "harness-stats" },
         async run() {
           const { directory, workspaceID } = ctx.location ?? ctx.data.location.default()
           const result = await ctx.client.rpc(Stats)
             .summary({ workspaceID }, { location: { directory } })
             .catch(() => undefined)
-          const title = "Harness 실행 통계"
+          const title = "vharness 실행 통계"
           const sections = typeof result === "string" ? result.split("\n\n") : ["통계를 불러오지 못했습니다."]
           if (sections.length === 1) return ctx.ui.dialog.alert({ title, message: sections[0]! })
           // Alerts do not scroll. Keep all groups accessible without extra RPCs.

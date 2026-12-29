@@ -1,8 +1,8 @@
 {
-  "name": "@victor-choe/opencode-harness",
+  "name": "@victor-choe/vharness",
   "private": true,
   "version": "0.1.0",
-  "repository": "https://github.com/Victor-Choe/opencode-harness.git",
+  "repository": "https://github.com/Victor-Choe/vharness.git",
   "type": "module",
   "exports": {
     ".": "./dist/index.js",
@@ -12,7 +12,7 @@
   "scripts": {
     "check:setup": "node scripts/install.ts --check",
     "setup": "node scripts/install.ts --apply",
-    "setup:all": "npm run setup && npm run setup:tools",
+    "setup:all": "node scripts/install.ts --apply",
     "setup:tools": "node scripts/tools.ts --apply",
     "check:tools": "node scripts/tools.ts --check",
     "build": "tsc",

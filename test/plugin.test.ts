@@ -492,7 +492,7 @@ test("reload releases an in-flight delegation lookup even when the host ignores 
 })
 
 test("the built TUI command makes only one location-scoped read RPC", async () => {
-  assert.equal(server.id, "victor-choe-harness")
+  assert.equal(server.id, "vharness")
   const requests: unknown[][] = []
   let command!: Shortcut, message!: string
   await fixture([event("execution.failed", 10)], {

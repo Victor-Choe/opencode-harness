@@ -1,7 +1,7 @@
 import { Rpc } from "@opencode/plugin/rpc"
 
 export const Stats = Rpc.define({
-  id: "victor-choe-harness",
+  id: "vharness",
   methods: {
     summary: {
       input: {
