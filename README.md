@@ -261,10 +261,10 @@ npm run setup:all
 | **solo** | `openai/gpt-6.3-astra` | 직접 탐색·구현·검사·응답 | 허용 | 공통 | `scout`, `reviewer`, `orchestrator` |
 | **orchestrator** | `claude-agent/opus` | 복합·장기 작업 조율, 계획·체크포인트 관리 | `.agent/plans/*.md` | 차단 | 자신 외 5종 |
 | **worker-lite** | `opencode-go/muse-ember-1.1` | 고정 검사·빌드·로그·버전 수정 | `VERSION`, `version.txt` | 고정 Git·검사·빌드 | 차단 |
-| **worker** | `openai/gpt-6.3-astra` | 일반 구현·버그 수정·테스트 | 허용 | 공통 | 차단 |
-| **worker-hard** | `openai/gpt-6.3-astra` | 고난도 설계·디버깅·승급 처리 | 허용 | 공통 | 차단 |
+| **worker** | `opencode-go/deepseek-v4.1-flash#max` | 일반 구현·버그 수정·테스트 | 허용 | 공통 | 차단 |
+| **worker-hard** | `openai/gpt-6.3-astra#high` | 고난도 설계·디버깅·승급 처리 | 허용 | 공통 | 차단 |
 | **scout** | `opencode-go/muse-ember-1.1` | 읽기 전용 코드·웹 탐색 | 차단 | 차단 | 차단 |
-| **reviewer** | `claude-agent/opus` | 읽기 전용 독립 코드 리뷰 | 차단 | 고정 Git 조회 | 차단 |
+| **reviewer** | `claude-agent/opus` | 읽기 전용 독립 코드 리뷰(최대 100스텝) | 차단 | 고정 Git 조회 | 차단 |
 
 - **내장 에이전트 오버라이드**: `explore` (`opencode-go/muse-ember-1.1`), `general` (`opencode-go/deepseek-v4.1-flash`), `compaction` (`claude-agent/opus`).
 - **체크포인트·격리 도구**는 `lead`와 `orchestrator`만 사용합니다. 일반 편집·셸 권한과 별개입니다.
@@ -457,7 +457,7 @@ OpenCode 2.5.1 기본값과 `config/workspace.jsonc`를 합친 결과입니다. 
 | `solo` | 허용 | 허용 | 공통 | 지정 3종 | 허용 |
 | `orchestrator` | 로컬 | `.agent/plans/*.md` | 차단 | 지정 5종 | 차단 |
 | `scout` | 로컬·웹 | 차단 | 차단 | 차단 | 차단 |
-| `reviewer` | 로컬 | 차단 | 고정 Git 조회 | 차단 | 차단 |
+| `reviewer` | 로컬·외부 검증 자료 | 차단 | 고정 Git 조회 | 차단 | `/tmp/opencode/*`만 허용 |
 | `worker-lite` | 로컬 `read`·`glob` | `VERSION`, `version.txt` | 고정 Git·검사·빌드 | 차단 | 차단 |
 | `worker`, `worker-hard` | 허용 | 허용 | 공통 | 차단 | 허용 |
 | `explore` | 로컬·웹 | 차단 | 공통 | 차단 | 허용 |

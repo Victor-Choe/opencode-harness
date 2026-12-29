@@ -161,8 +161,8 @@ test("linked workspace assigns models without overriding default effort", t => {
     scout: "opencode-go/muse-ember-1.1",
     reviewer: "claude-agent/opus",
     "worker-lite": "opencode-go/muse-ember-1.1",
-    worker: "openai/gpt-6.3-astra",
-    "worker-hard": "openai/gpt-6.3-astra",
+    worker: "opencode-go/deepseek-v4.1-flash#max",
+    "worker-hard": "openai/gpt-6.3-astra#high",
   })
 })
 
@@ -480,6 +480,16 @@ test("effective workspace permissions protect env reads and bound worker-lite op
   assert.equal(effect("lead", "edit", "src/main.ts"), "allow")
 })
 
+test("reviewer can inspect external evidence only under /tmp/opencode without write access", t => {
+  const { effect } = effectiveWorkspace(t)
+  assert.equal(effect("reviewer", "external_directory", "/tmp/opencode/run/*"), "allow")
+  assert.equal(effect("reviewer", "external_directory", "/tmp/opencode-other/*"), "deny")
+  assert.equal(effect("reviewer", "read", "/tmp/opencode/run/report.md"), "allow")
+  assert.equal(effect("reviewer", "read", "/tmp/opencode/run/.env"), "deny")
+  assert.equal(effect("reviewer", "edit", "/tmp/opencode/run/report.md"), "deny")
+  assert.equal(effect("reviewer", "shell", "npm test"), "deny")
+})
+
 test("only ordinary worker filters specialist tools and skills while retaining coding workflows", t => {
   const { effect, prompt } = effectiveWorkspace(t)
   for (const id of ["worker", "worker-hard", "lead", "solo"]) {
@@ -576,7 +586,7 @@ test("installed roles have soft context budgets without sacrificing evidence or 
     )
   }
   for (const id of ["scout", "worker-lite"]) assert.equal(agents[id]?.steps, 30)
-  assert.equal(agents.reviewer?.steps, 60)
+  assert.equal(agents.reviewer?.steps, 100)
   assert.equal(agents.worker?.steps, 160)
   for (const id of ["lead", "orchestrator", "worker-lite", "worker", "worker-hard"]) {
     assert.match(prompt(id), /Only listed paths are writable; READ_ONLY takes precedence/)

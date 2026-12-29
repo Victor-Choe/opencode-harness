@@ -230,7 +230,7 @@
       "description": "Independent read-only review against requirements, actual changes and verification evidence.",
       "mode": "subagent",
       "model": "claude-agent/opus",
-      "steps": 60,
+      "steps": 100,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },
         { "action": "harness_outcome", "resource": "*", "effect": "allow" },
@@ -253,6 +253,7 @@
         { "action": "harness_status", "resource": "*", "effect": "allow" },
         { "action": "harness_diff", "resource": "*", "effect": "allow" },
         { "action": "harness_changes", "resource": "*", "effect": "allow" },
+        { "action": "external_directory", "resource": "/tmp/opencode/*", "effect": "allow" },
       ],
       "system": "{file:.agent/roles/reviewer.md}\n\n{file:.agent/style.md}\n\n{file:.agent/templates/review.md}",
     },
@@ -299,7 +300,7 @@
     "worker": {
       "description": "Default for feature implementation, bug fixes, diagnosis, tests and refactoring.",
       "mode": "subagent",
-      "model": "openai/gpt-6.3-astra",
+      "model": "opencode-go/deepseek-v4.1-flash#max",
       "steps": 160,
       "permissions": [
         { "action": "subagent", "resource": "*", "effect": "deny" },
@@ -331,7 +332,7 @@
     "worker-hard": {
       "description": "Direct assignment for complex architecture, concurrency, migrations or hard debugging; also handles worker escalations.",
       "mode": "subagent",
-      "model": "openai/gpt-6.3-astra",
+      "model": "openai/gpt-6.3-astra#high",
       "steps": 80,
       "permissions": [
         { "action": "subagent", "resource": "*", "effect": "deny" },
