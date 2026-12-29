@@ -314,13 +314,19 @@ test("spill rewrites oversized lookup output after framing is cleaned in all fou
         await hooks.get(kind)!(request)
         assert.deepEqual(messages, original)
         const value = request.messages[1]!.content[0]!.result!.value
-        assert.match(value, /\[Harness spill\]/)
         assert.doesNotMatch(value, /\[Harness:v1:/)
-        const path = value.match(/Full output: (.+)\n/)![1]!
-        assert.ok(path.startsWith(join(root, "data", "spill") + "/"))
-        const stored = readFileSync(path, "utf8")
-        assert.ok(stored.startsWith(large))
-        assert.doesNotMatch(stored, /\[Harness:v1:/)
+        if (kind === "compaction") {
+          assert.match(value, /\[\.\.\. tool result middle pruned \.\.\.\]/)
+          assert.doesNotMatch(value, /\[Harness spill\]/)
+          assert.ok(value.startsWith("g".repeat(4_096)))
+        } else {
+          assert.match(value, /\[Harness spill\]/)
+          const path = value.match(/Full output: (.+)\n/)![1]!
+          assert.ok(path.startsWith(join(root, "data", "spill") + "/"))
+          const stored = readFileSync(path, "utf8")
+          assert.ok(stored.startsWith(large))
+          assert.doesNotMatch(stored, /\[Harness:v1:/)
+        }
       }
 
       const sessionID = "ses_spill_order"
@@ -343,7 +349,43 @@ test("spill rewrites oversized lookup output after framing is cleaned in all fou
       assert.ok(readFileSync(first.match(/Full output: (.+)\n/)![1]!, "utf8").startsWith(large))
       const text = await summary({})
       assert.match(text, /툴 출력 spill[\s\S]*?적용 요청 5 · 대체 5/)
+      assert.match(text, /압축 요청 도구 결과 prune[\s\S]*?적용 요청 1 · 대체 1/)
       assert.match(text, /증분 탐색[\s\S]*?참조 대체 1/)
+    },
+  })
+})
+
+test("tool-result pruner applies only to compaction summary requests", async () => {
+  type Part = {
+    type: string
+    id?: string
+    name?: string
+    text?: string
+    result?: { type: string; value: unknown }
+  }
+  type Message = { role: string; content: Part[] }
+  const messages = (): Message[] => [
+    { role: "user", content: [{ type: "text", text: "request" }] },
+    {
+      role: "tool",
+      content: [{ type: "tool-result", id: "prune-call", name: "grep", result: { type: "text", value: "p".repeat(10_000) } }],
+    },
+  ]
+  await fixture([], {
+    check: async (summary, _, hooks) => {
+      for (const kind of ["context", "generate", "title"] as const) {
+        const request = { sessionID: `ses_prune_${kind}`, system: [], messages: messages() }
+        await hooks.get(kind)!(request)
+        assert.equal(request.messages[1]!.content[0]!.result!.value, "p".repeat(10_000))
+      }
+      const request = { sessionID: "ses_prune_compaction", system: [], messages: messages() }
+      await hooks.get("compaction")!(request)
+      assert.equal(
+        request.messages[1]!.content[0]!.result!.value,
+        "p".repeat(4_096) + "\n\n[... tool result middle pruned ...]\n\n" + "p".repeat(1_024),
+      )
+      const text = await summary({})
+      assert.match(text, /압축 요청 도구 결과 prune[\s\S]*?적용 요청 1 · 대체 1 · 본문 절감 4841 코드 포인트/)
     },
   })
 })
@@ -3183,6 +3225,42 @@ test("only explicit recovery after same-session compaction failure supplies one 
   assert.deepEqual(calls, [{ sessionID }])
   assert.match(text, /압축 실패 1 · 로컬 요약 제공 1/)
   assert.doesNotMatch(text + readFileSync(file, "latin1"), /private-thought|user[03]xxx/)
+})
+
+test("a local recovery summary skips the compaction pruner and keeps oversized results", async () => {
+  const sessionID = "private-session"
+  const oversized = "z".repeat(10_000)
+  const request: Compaction = {
+    sessionID,
+    messages: [
+      { role: "user", content: [{ type: "text", text: "private task" }] },
+      {
+        role: "tool",
+        content: [{ type: "tool-result", id: "big", name: "bash", result: { type: "text", value: oversized } }],
+      },
+    ],
+  }
+  await fixture(
+    [
+      event("compaction.failed", 1, { error: { type: "context-overflow" } }),
+      async (_, hooks, commands) => {
+        await commands.get("harness-recover")!.execute({ sessionID })
+        await hooks.get("compaction")!(request)
+        assert.match(request.result!.summary, /private task/)
+        const content = (request.messages[1] as { content: { result?: { value?: unknown } }[] }).content[0]?.result?.value
+        assert.equal(content, oversized)
+      },
+    ],
+    {
+      host: {
+        async compact() {},
+      },
+      check: async summary => {
+        const text = await summary({})
+        assert.doesNotMatch(text, /압축 요청 도구 결과 prune/)
+      },
+    },
+  )
 })
 
 test("the SDK loads the same clone DB from a deep sibling, not cwd, HOME or XDG", async () => {

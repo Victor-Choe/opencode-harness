@@ -8,6 +8,7 @@ import { gitTools } from "./git-tools.js"
 import { checkNavigation, failureGuard } from "./guard.js"
 import { intelligence } from "./intelligence.js"
 import { incrementalContext } from "./progress.js"
+import { toolResultPruner } from "./prune.js"
 import { outputSpill } from "./spill.js"
 import { collector, contextWindow, hash, measure, types } from "./metrics.js"
 import { report } from "./report.js"
@@ -33,6 +34,7 @@ export default Plugin.define({
     const context = contextWindow()
     const progress = incrementalContext(workspace, directory)
     const spill = outputSpill(fileURLToPath(new URL("../data/spill/", import.meta.url)))
+    const pruner = toolResultPruner()
     await spill.cleanup().catch(() => { degraded = true })
     const work = workingContext(ctx, workspace, controller.signal, { workspace, directory, lookup: records.available })
     let stopped = false
@@ -76,6 +78,7 @@ export default Plugin.define({
       progress.reset(event.sessionID)
       await cleanHistory(event)
       try { live.compaction(event) } catch { degraded = true }
+      if (!event.result) try { pruner.apply(event) } catch { degraded = true }
     })
     await ctx.session?.hook?.("generate", cleanHistory)
     await ctx.session?.hook?.("title", cleanHistory)
@@ -166,7 +169,7 @@ export default Plugin.define({
           : degraded ? "수집 중 일부 기록이 누락되었을 수 있습니다.\n" : ""
         try {
           return warning + report(records.read(), records.usage(), records.tasks(), records.tracking(), records.lessons())
-            + live.report() + progress.report() + spill.report() + (analyst?.report() ?? "")
+            + live.report() + progress.report() + spill.report() + pruner.report() + (analyst?.report() ?? "")
         } catch {
           return warning + "저장된 통계를 읽지 못했습니다."
         }
