@@ -2461,11 +2461,15 @@ test("only completed text is inspected for blank/echo; no sensitive values in SQ
   )
 })
 
-test("delivery probe uses a system-only challenge and verifies the same session; ordinary contexts stay unchanged", async () => {
+test("delivery probe appends its challenge to the newest message and leaves system and earlier content unchanged", async () => {
   const request = {
     sessionID: "private-session",
     system: [{ type: "text", text: "## Simplicity and scope" }],
-    messages: [{ role: "user", content: [{ type: "text", text: "HARNESS_DELIVERY_PROBE_V1" }] }],
+    messages: [
+      { role: "user", content: [{ type: "text", text: "earlier question" }] },
+      { role: "assistant", content: [{ type: "text", text: "earlier answer" }] },
+      { role: "user", content: [{ type: "text", text: "HARNESS_DELIVERY_PROBE_V1" }] },
+    ],
   }
   const message = { assistantMessageID: "a" }
   const reply = event("text.ended", 2, message)
@@ -2475,12 +2479,30 @@ test("delivery probe uses a system-only challenge and verifies the same session;
     event("step.started", 1, { ...message, agent: "solo", model }),
     event("step.started", 1, { ...message, sessionID: "other", agent: "solo", model }),
     async (_, hooks) => {
-      const ordinary = { ...request, messages: [] }
+      const systemBefore = structuredClone(request.system)
+      const ordinaryMessages = [
+        { role: "user", content: [{ type: "text", text: "ordinary request" }] },
+        { role: "assistant", content: [{ type: "text", text: "ordinary answer" }] },
+      ]
+      const ordinary = { ...request, system: structuredClone(request.system), messages: structuredClone(ordinaryMessages) }
       await hooks.get("context")!(ordinary)
-      assert.equal(request.system.length, 1)
+      assert.deepEqual(ordinary.system, systemBefore)
+      assert.deepEqual(ordinary.messages, ordinaryMessages)
+      assert.deepEqual(request.system, systemBefore)
+
+      const before = structuredClone(request.messages)
       await hooks.get("context")!(request)
-      nonce = request.system.at(-1)!.text.match(/harness-[0-9a-f]{24}/)![0]!
-      assert.ok(!JSON.stringify(request.messages).includes(nonce))
+      assert.deepEqual(request.system, systemBefore)
+      assert.equal(request.messages.length, before.length)
+      assert.deepEqual(request.messages.slice(0, -1), before.slice(0, -1))
+      const previous = before.at(-1)!
+      const current = request.messages.at(-1)!
+      assert.equal(current.role, "user")
+      assert.deepEqual(current.content.slice(0, -1), previous.content)
+      assert.equal(current.content.length, previous.content.length + 1)
+      nonce = current.content.at(-1)!.text!.match(/harness-[0-9a-f]{24}/)![0]!
+      assert.ok(JSON.stringify(request.messages).includes(nonce))
+      assert.ok(!JSON.stringify(request.system).includes(nonce))
       reply.data.text = other.data.text = nonce
     },
     other,
