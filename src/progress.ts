@@ -20,10 +20,6 @@ const tag = (id: string) => createHmac("sha256", id).update("harness:lookup:v1")
 // representation. Never flatten a file or image into the text comparison.
 function text(event: ToolHooks["execute.after"]) {
   if (event.codemode || !event.id || !lookups.has(event.tool) || event.status !== "completed") return
-  return resultText(event)
-}
-
-export function resultText(event: Extract<ToolHooks["execute.after"], { status: "completed" }>) {
   const { content, output } = event.result
   if (typeof content === "string") return content
   if (!content && typeof output === "string") return output

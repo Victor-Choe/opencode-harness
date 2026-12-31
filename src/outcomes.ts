@@ -244,7 +244,7 @@ export function outcomeHistory(db: DatabaseSync, promote: Promote, degraded: () 
     profile(scope: string, session: string, at: number, id: string) {
       profile.run(id, scope, session, at)
     },
-    record(scope: string, mark: Outcome, onFinal: () => void) {
+    record(scope: string, mark: Outcome) {
       const { task, actor, role, kind, run, status, next } = mark
       if (next) return escalate(scope, task, actor, next) ? undefined : "invalid escalation"
       const work = owner.get(scope, task) as Owner | undefined
@@ -272,7 +272,6 @@ export function outcomeHistory(db: DatabaseSync, promote: Promote, degraded: () 
         try { review(db, scope, task, round, status, mark.lesson) } catch { degraded() }
       }
       if (!added && existing.get(scope, task, kind, round)?.status !== status) return "round already labeled"
-      if (added && kind === "lead") onFinal()
     },
     read(scope: string) {
       return (list.all(scope) as Task[]).filter(row => typeof row.label === "string" && validLabel(row.label)

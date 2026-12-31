@@ -82,8 +82,6 @@ export function clone() {
     "prune",
     "evidence",
     "lessons",
-    "intelligence",
-    "trace",
     "metrics",
     "report",
     "rpc",

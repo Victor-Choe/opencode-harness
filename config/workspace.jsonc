@@ -162,7 +162,7 @@
     "orchestrator": {
       "description": "Coordinates dependent workstreams, repository boundaries, integration checks and risk-based review.",
       "mode": "subagent",
-      "model": "claude-agent/opus",
+      "model": "openai/gpt-6.3-astra",
       "steps": 60,
       "permissions": [
         { "action": "*", "resource": "*", "effect": "deny" },

@@ -157,7 +157,7 @@ test("linked workspace assigns models without overriding default effort", t => {
     compaction: "claude-agent/opus",
     lead: "openai/gpt-6.3-astra",
     solo: "openai/gpt-6.3-astra",
-    orchestrator: "claude-agent/opus",
+    orchestrator: "openai/gpt-6.3-astra",
     scout: "opencode-go/muse-ember-1.1",
     reviewer: "claude-agent/opus",
     "worker-lite": "opencode-go/muse-ember-1.1",

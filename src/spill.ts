@@ -4,7 +4,8 @@ import { link, lstat, mkdir, readFile, readdir, realpath, rmdir, unlink, utimes,
 import { join, resolve } from "node:path"
 import type { SessionRequest } from "@opencode/plugin/promise/session"
 
-const defaults = { thresholdChars: 50_000, headChars: 16_000, tailChars: 4_000 }
+// Stay well below the host's own 51,200-byte tool output cap, or this rarely applies.
+const defaults = { thresholdChars: 30_000, headChars: 16_000, tailChars: 4_000 }
 const marker = "[Harness spill]"
 
 export type SpillOptions = {

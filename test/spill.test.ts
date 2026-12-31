@@ -318,16 +318,16 @@ test("does not split UTF-16 surrogate pairs at preview boundaries", async () => 
   }
 })
 
-test("uses the default 50,000 character threshold", async () => {
+test("uses the default 30,000 character threshold", async () => {
   const directory = root()
   try {
     const spill = outputSpill(directory)
-    const below = request([tool("below-1", "x".repeat(50_000))])
+    const below = request([tool("below-1", "x".repeat(30_000))])
     await spill.apply(below)
-    assert.equal(value(rows(below)[0]), "x".repeat(50_000))
-    const above = request([tool("above-1", "y".repeat(50_001))])
+    assert.equal(value(rows(below)[0]), "x".repeat(30_000))
+    const above = request([tool("above-1", "y".repeat(30_001))])
     await spill.apply(above)
-    assert.match(value(rows(above)[0]), /\[Harness spill\] 30001 chars omitted/)
+    assert.match(value(rows(above)[0]), /\[Harness spill\] 10001 chars omitted/)
   } finally {
     rmSync(directory, { recursive: true, force: true })
   }
