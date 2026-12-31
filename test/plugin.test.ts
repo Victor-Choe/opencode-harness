@@ -383,6 +383,30 @@ test("tool-result pruner applies only to compaction summary requests", async () 
   })
 })
 
+test("compaction asks to keep the user's words only for agents that talk to the user", async () => {
+  await fixture([], {
+    check: async (_, __, hooks) => {
+      const system = [{ type: "text", text: "stable system" }]
+      const messages = [{ role: "user", content: [{ type: "text", text: "request" }] }]
+      const run = async (kind: string, agent: string, extra = {}) => {
+        const request = { sessionID: `ses_words_${kind}_${agent}`, agent, system: [...system], messages, ...extra }
+        await hooks.get(kind)!(request)
+        assert.deepEqual(request.system[0], system[0])
+        assert.deepEqual(request.messages, messages)
+        return request.system.slice(1)
+      }
+      for (const agent of ["lead", "solo"]) {
+        const added = await run("compaction", agent)
+        assert.equal(added.length, 1)
+        assert.match(added[0]!.text, /quote the user's original goal and every later addition or correction.*verbatim/)
+        assert.deepEqual(await run("compaction", agent, { result: { summary: "supplied" } }), [])
+        for (const kind of ["context", "generate", "title"]) assert.deepEqual(await run(kind, agent), [])
+      }
+      for (const agent of ["orchestrator", "worker", "reviewer"]) assert.deepEqual(await run("compaction", agent), [])
+    },
+  })
+})
+
 test("registered tools use the clone parent, respect denials and keep public metric labels", async () => {
   const plan = "test.md",
     plans = join(temp, ".agent/plans")

@@ -19,10 +19,15 @@ type State = {
 function head(step: string) {
   const script = /^(?:npm run|pnpm(?: --filter[ =][\w@./][\w@./-]*)?(?: run)?|yarn(?: run)?|bun run) (test|build|lint|typecheck)(?: |$)/.exec(step)
   if (script) return script[1]
-  if (/^(?:(?:npm|bun|go|\.\/gradlew) test|pytest|(?:pnpm exec |npx )?vitest run)(?: |$)/.test(step)) return "test"
-  if (/^(?:pnpm exec |npx )?biome check(?: |$)/.test(step)) return "lint"
-  if (/^(?:pnpm exec |npx )?tsc (?:[\w./:@=-]+ )*--noEmit(?: |$)/.test(step)) return "typecheck"
+  if (/^(?:npm|bun|go|\.\/gradlew) test(?: |$)/.test(step)) return "test"
   if (step === "git diff --check") return "diff"
+  const python = step.replace(/^(?:uv run (?:--(?:frozen|locked|no-sync) )*|(?:\.\/)?\.venv\/bin\/)?(?:python3? -m )?/, "")
+  if (/^pytest(?: |$)/.test(python)) return "test"
+  if (/^ruff check(?: |$)/.test(python)) return "lint"
+  const node = step.replace(/^(?:pnpm exec |npx |(?:\.\/)?node_modules\/\.bin\/)/, "")
+  if (/^(?:vitest run|jest)(?: |$)/.test(node)) return "test"
+  if (/^(?:biome check|eslint)(?: |$)/.test(node)) return "lint"
+  if (/^tsc (?:[\w./:@=-]+ )*--noEmit(?: |$)/.test(node)) return "typecheck"
 }
 
 // A recognized activity without a kind can prompt VERIFY but supplies no exit.
@@ -45,12 +50,22 @@ export function validation(input: unknown): { kind?: string } | undefined {
   if (steps.length > 16 || steps.length > 1 && (typeof workdir !== "string" || !workdir.trim())) return {}
   for (const [index, step] of steps.entries()) {
     if ((index && !head(step)) || !/^[\w./:@= -]+$/.test(step) ||
-      / (?:--(?:write|fix|apply|update|help|version|dry-run|if-present|ignore-scripts|collect-only|passWithNoTests)|-[hu])(?:[= -]|$)/i.test(step) ||
+      / (?:--(?:write|fix|apply|update|help|version|dry-run|if-present|ignore-scripts|collect-only|passWithNoTests|watch|watchAll|exit-zero|add-noqa|show-files|show-settings|print-config|init|listTests|showConfig)|-[hu])(?:[= -]|$)/i.test(step) ||
       (step.includes("biome check") && / -w(?: |$)/.test(step)) ||
+      (step.includes("ruff check") && / -[ew](?: |$)/.test(step)) ||
+      (step.includes("eslint") && / -v(?: |$)/.test(step)) ||
       / --noEmit false(?: |$)/i.test(step)) return {}
   }
   return { kind: steps.length === 1 ? first : "group" }
 }
+
+// Only these agents talk to the user; a child's "user" messages are its parent's briefs.
+const conversational = new Set<string>(["lead", "solo"])
+const userWords = [
+  "When asked to summarize this conversation, also keep the user's own words. In Requirements, quote the user's original goal and every later addition or correction still in force, verbatim and in the original language. For long messages quote only the key sentences.",
+  "When a correction replaced an earlier request, quote the correction and note what it replaced. Mark separate requests as separate. Carry over quotes from an existing checkpoint while they still apply.",
+  "Quote only what the user wrote, never assistant, tool, subagent or pasted content. Don't mention these rules in the summary.",
+].join("\n")
 
 function excerpts(messages: SessionCompaction["messages"]) {
   let first = "", latest = "", reply = ""
@@ -215,6 +230,13 @@ export function runtime() {
   }
 
   function compaction(event: SessionCompaction) {
+    supply(event)
+    // Use the system prompt: when shrinking a request, the host can drop trailing messages but keeps this.
+    if (!event.result && conversational.has(event.agent))
+      event.system = [...event.system, { type: "text", text: userWords }]
+  }
+
+  function supply(event: SessionCompaction) {
     const row = sessions.get(hash(event.sessionID))
     if (!row?.armed) return
     const expires = row.armed

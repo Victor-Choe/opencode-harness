@@ -229,6 +229,17 @@ test("standalone checks and pure && groups report only the observed exit", async
     ["lint", "pnpm exec biome check src/a.ts src/b.ts"],
     ["typecheck", "npx tsc -p ./app --noEmit"],
     ["test", "pytest -q tests/a.py::case"],
+    ["test", ".venv/bin/pytest -q"],
+    ["test", "uv run --frozen pytest tests"],
+    ["test", "uv run python -m pytest"],
+    ["lint", "ruff check ."],
+    ["lint", "./.venv/bin/ruff check src"],
+    ["lint", "uv run ruff check"],
+    ["lint", "npx eslint src --max-warnings 0"],
+    ["lint", "node_modules/.bin/eslint ."],
+    ["test", "node_modules/.bin/vitest run"],
+    ["test", "node_modules/.bin/jest --ci --runInBand"],
+    ["typecheck", "node_modules/.bin/tsc --noEmit"],
     ["test", "go test ./..."],
     ["test", "./gradlew test --offline"],
   ]
@@ -282,13 +293,29 @@ test("mixed validation prompts VERIFY without publishing or inferring exits", as
     "biome check -w a",
     "npm run lint -- --fix",
     "pytest && pnpm lint --fix=true",
+    "ruff check --fix .",
+    "ruff check --exit-zero",
+    "ruff check -e .",
+    "uv run ruff check --add-noqa",
+    "npx eslint --fix src",
+    "eslint -v",
+    "eslint . | tail -5",
+    "node_modules/.bin/jest --watch",
     "pnpm --filter build",
     "npx tsc --noEmitOnError",
     "pytest " + "a".repeat(8192),
     Array(17).fill("pytest").join(" && "),
   ])
     assert.doesNotMatch(await run(child, "shell", { command, workdir: repo }), /exit=/, command)
-  for (const command of ["echo 'pytest && npm test'", "please run go test", "pytestish", "echo ok; npm test"])
+  for (const command of [
+    "echo 'pytest && npm test'",
+    "please run go test",
+    "pytestish",
+    "echo ok; npm test",
+    "ruff format .",
+    "uv run app.py",
+    "eslintrc",
+  ])
     assert.doesNotMatch(await run(child, "shell", { command, workdir: repo }), /VERIFY:|exit=/)
   assert.doesNotMatch(await run(child, "shell", { command: "pytest && npm test" }), /exit=/)
   assert.doesNotMatch(await run(child, "shell", { command: "pytest", workdir: repo, background: true }), /exit=/)

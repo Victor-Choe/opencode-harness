@@ -121,6 +121,7 @@ npm run setup:all
 - `compaction` 요청(자동·수동 압축과 컨텍스트 초과 복구 요약)에서만 8,192 **코드 포인트**를 넘는 도구 결과의 가운데를 지워 앞 4,096 + `[... tool result middle pruned ...]` 마커 + 뒤 1,024 코드 포인트로 바꿉니다. `context`·`generate`·`title` 요청과 세션 로그 원문은 건드리지 않습니다.
 - 텍스트 블록은 Unicode 코드 포인트 단위로 잘라 서로게이트 쌍을 깨지 않으며, 이미지 등 비텍스트 블록은 원래 순서대로 보존합니다. 결과가 임계값 이하이거나 이미 줄어든 결과는 그대로 둡니다.
 - spill 뒤에 적용되며 기본 설정의 spill 미리보기는 항상 8,192 코드 포인트를 넘으므로, 압축 요약 요청에서는 spill 파일 경로 안내가 제거됩니다. `live.compaction`이 로컬 발췌 요약을 제공하는 요청에는 적용하지 않습니다.
+- `lead`·`solo` 세션을 모델이 요약할 때는 시스템 지침 끝에 **사용자의 처음 목표, 추가 요구, 정정을 원문으로 인용하라**는 안내를 덧붙입니다. 요약은 모델이 작성하므로 원문 보존을 보장하지는 않습니다. 하위 에이전트 세션과 로컬 발췌 요약에는 넣지 않으며, 안내 자체는 세션에 저장되지 않습니다.
 - `/harness-stats`의 prune 항목은 플러그인 로드 이후 적용 요청 수, 대체 건수, 코드 포인트 절감량을 보여 줍니다.
 
 </details>
@@ -128,7 +129,7 @@ npm run setup:all
 <details>
 <summary><strong>캐시 친화적 요청: 무엇을 고정하나요?</strong></summary>
 
-- DeepSeek 등 prefix 캐시는 요청 앞부분이 같을 때 재사용됩니다. 플러그인은 요청 투영에서 `system`과 이미 기록된 메시지를 다시 쓰지 않고 새 내용만 끝에 붙입니다.
+- DeepSeek 등 prefix 캐시는 요청 앞부분이 같을 때 재사용됩니다. 플러그인은 일반 요청에서 `system`과 이미 기록된 메시지를 다시 쓰지 않고 새 내용만 끝에 붙입니다. `lead`·`solo`의 압축 요약 요청만 예외로 `system` 끝에 안내를 더합니다.
 - 툴 결과에 붙는 GUARD·EXPLORE·CHANGE·CHECK 안내와 progress 경계는 실행 시 새 결과 끝에만 기록되고, 중복 대체·방향 전환은 저장된 원문만으로 결정적으로 계산됩니다. spill 미리보기는 같은 세션·설치 경로이고 저장이 성공한 동안 플러그인 재로드나 spill 파일 재생성 뒤에도 같은 접두를 만듭니다.
 - `/harness-probe`의 진단 코드도 시스템 프롬프트가 아니라 해당 요청의 마지막 메시지 끝에 붙습니다. 이 지시는 히스토리에 저장되지 않으므로 probe 다음 요청은 probe 요청과 마지막 메시지 끝부터 달라지지만, 그 이전 접두는 그대로 재사용할 수 있습니다.
 - 압축은 히스토리를 교체하므로 그 지점부터 캐시 재사용이 끊길 수 있고, 압축 요약 요청의 도구 결과 prune은 그 요청의 접두를 일반 요청과 다르게 만들 수 있습니다. spill 설정·프롬프트·안내 문구를 바꾸는 업데이트 후 첫 요청이나 세션 포크·설치 경로 변경·spill 저장 실패 뒤에도 그 결과를 포함한 부분부터 캐시 미스가 날 수 있습니다. 실제 캐시 적중은 `/harness-stats`의 캐시 읽기/쓰기로 관찰하며 provider의 캐시 저장·제거 정책은 보장하지 않습니다.
@@ -138,8 +139,8 @@ npm run setup:all
 ### 작업 단계와 검사 근거
 
 - 직접 조회(`EXPLORE`), 편집·셸 변경(`CHANGE`), 검사(`VERIFY`) 단계가 바뀌면 완료된 도구 결과 끝에 확인 사항을 붙입니다. 같은 대상의 `CHECK` 안내는 관측 내용이 달라질 때만 다시 표시합니다. 저장소 밖의 워크스페이스 `.agent/plans/` 편집으로 확인되면 검사 미관측 안내를 생략합니다. 과거 메시지나 시스템 지침에는 안내를 붙이지 않습니다.
-- `CHECK`는 검사 종류와 관측한 종료 코드입니다. npm·pnpm·yarn·bun의 `test`·`build`·`lint`·`typecheck` 스크립트(`pnpm --filter @org/pkg build` 등), `pnpm exec vitest run`, `pnpm exec biome check`, `npx tsc --noEmit`, `pytest`, `go test`, `./gradlew test`, `git diff --check` 등을 인식합니다.
-- 단독 실행하거나 셸 `workdir`를 명시하고 검사만 `&&`로 연결하세요. 후자는 `group` 하나로 기록하며 실패 시 어느 단계까지 실행됐는지 추정하지 않습니다. `cd …; export …;` 뒤의 검사나 파이프 등 혼합 명령은 `VERIFY` 안내만 가능하며 종료 코드를 기록하지 않습니다. 백그라운드, `--write`·`--fix`, 따옴표·중괄호 확장 등 복잡한 인자도 근거에서 제외합니다. 명령은 최대 8,192자, 묶음은 최대 16단계이며 스크립트 내부 동작은 해석하지 않습니다.
+- `CHECK`는 검사 종류와 관측한 종료 코드입니다. npm·pnpm·yarn·bun의 `test`·`build`·`lint`·`typecheck` 스크립트(`pnpm --filter @org/pkg build` 등), `vitest run`, `jest`, `biome check`, `eslint`, `tsc --noEmit`(직접·`pnpm exec`·`npx`·`node_modules/.bin/`), `pytest`, `ruff check`(직접·`uv run`·`.venv/bin/`·`python -m`), `go test`, `./gradlew test`, `git diff --check` 등을 인식합니다.
+- 단독 실행하거나 셸 `workdir`를 명시하고 검사만 `&&`로 연결하세요. 후자는 `group` 하나로 기록하며 실패 시 어느 단계까지 실행됐는지 추정하지 않습니다. `cd …; export …;` 뒤의 검사나 파이프 등 혼합 명령은 `VERIFY` 안내만 가능하며 종료 코드를 기록하지 않습니다. 백그라운드, `--write`·`--fix`·`--watch`·`--exit-zero`, 따옴표·중괄호 확장 등 복잡한 인자도 근거에서 제외합니다. 명령은 최대 8,192자, 묶음은 최대 16단계이며 스크립트 내부 동작은 해석하지 않습니다.
 - `#번호`는 관측을 구별합니다. 종류가 같아도 실행 세션·저장소·작업 디렉터리·명령이 다르면 별도로 표시합니다. 여러 저장소가 있으면 검사 `workdir`와 같은 저장소의 파일을 읽거나 `harness_status`에 그 저장소 하나를 지정하세요.
 - 본인과 호스트가 관계를 확인한 직계 부모·자식의 검사만 기본으로 봅니다. **형제 세션**의 검사는 최신 위임 본문에 `- OUTCOME_TASK: ses_A, ses_C`처럼 원본 세션 ID를 별도 항목으로 명시한 경우에만 봅니다(최대 32개). 부모가 본 근거는 재전달하지 않습니다. 링크 없는 후속 위임이나 검증 전용 작업자는 형제의 검사를 받지 않습니다. 포크나 관계가 불확실한 경우에도 공유하지 않습니다.
 - 부모가 새 요청을 받으면 기존 자식과 공유를 중단합니다. 계속 실행 중인 자식은 자신의 검사를 계속 볼 수 있습니다. 같은 자식에게 다시 위임하면 새 요청에서 실행한 검사부터 공유합니다.
@@ -160,7 +161,7 @@ npm run setup:all
 | `contract` | `contract/`, `contracts/`, `schema/`, `schemas/` 디렉터리, `openapi.json`, `openapi.yml`, `openapi.yaml`, `*.proto`, `*.graphql`, `*.gql` | 생산자와 소비자 양쪽 호환성 확인 |
 | `dependency` | `package.json`, `package-lock.json`, `pnpm-lock.yaml`, `yarn.lock`, `bun.lock`, `bun.lockb`, `go.mod`, `go.sum`, `pyproject.toml`, `requirements.txt`, `uv.lock` | 선언·잠금 파일 일치 확인. 작업에서 설치를 허용한 경우에만 폐기 가능한 복사본에서 새 설치 검증, 아니면 미검증으로 보고 |
 
-- `tests`는 위 `CHECK` 규칙에서 **단독 test**로 분류한 직접 셸 호출이 종료 코드 0으로 완료돼도 표시합니다. npm·pnpm·yarn·bun의 test 스크립트, `go test`, `./gradlew test`, `pytest`, `vitest run`(직접·`npx`·`pnpm exec`)이 대상입니다. `&&` 묶음, Code Mode, 실패·중단, 원본 작업 및 연결된 승급 세션 자신의 교훈은 제외합니다.
+- `tests`는 위 `CHECK` 규칙에서 **단독 test**로 분류한 직접 셸 호출이 종료 코드 0으로 완료돼도 표시합니다. npm·pnpm·yarn·bun의 test 스크립트, `go test`, `./gradlew test`, `pytest`, `vitest run`, `jest`와 위에 적은 실행 형태가 대상입니다. `&&` 묶음, Code Mode, 실패·중단, 원본 작업 및 연결된 승급 세션 자신의 교훈은 제외합니다.
 - 플러그인 인스턴스당 세션·ID별 첫 일치 때 한 번만 조회합니다. 없거나 조회에 실패해도 재조회하지 않으며, 일치 세션 256개 이후 새 세션에는 안내하지 않습니다. 재로드하면 초기화됩니다. 경로·명령 패턴은 오인하거나 놓칠 수 있고 같은 범위 안에서는 다른 저장소의 교훈도 나옵니다. **검사 통과 근거나 리뷰 대체가 아닙니다.**
 
 </details>

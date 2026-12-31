@@ -624,6 +624,14 @@ test("installed roles have soft context budgets without sacrificing evidence or 
   )
 })
 
+test("lead relates each message to the overall goal without absorbing separate requests", t => {
+  const { prompt } = effectiveWorkspace(t)
+  assert.match(
+    prompt("lead"),
+    /continues, changes or replaces that goal, or is a separate request.*Never force a separate request.*\n.*Before delegating, recheck the overall goal.*\n.*finished subtask doesn't finish the goal/,
+  )
+})
+
 test("installation leaves local knowledge intact and prompts point to it only on demand", t => {
   const dir = ".agent/knowledge"
   const index = "[local fixture index](topic.md)"
