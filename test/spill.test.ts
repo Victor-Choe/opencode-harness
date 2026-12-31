@@ -333,6 +333,48 @@ test("uses the default 30,000 character threshold", async () => {
   }
 })
 
+test("points to OpenCode's complete file when the output was already cut", async () => {
+  const directory = root()
+  try {
+    const options = { thresholdChars: 2_000, headChars: 500, tailChars: 200 }
+    const side = "x".repeat(1_500)
+    for (const [index, note] of [
+      "lines 1001-1100 of 2100 cut (500 bytes)",
+      "part of line 2 of 2 cut (10 KB)",
+      "17.0 MB cut",
+    ].entries()) {
+      const saved = `/data/tool-output/tool_${index}`
+      // A quoted notice nearer the start must not win over the real one.
+      const quoted = "a\n\n[1 KB cut; full output saved to /quoted]\n\nb"
+      const text = `${quoted}${side}\n\n[${note}; full output saved to ${saved}]\n\n${side}`
+      const spill = outputSpill(directory, options)
+      const event = request([tool(`cut-${index}`, text)])
+      await spill.apply(event)
+      const preview = value(rows(event)[0])
+      assert.equal(preview.match(/Full output: (.+)\n/)?.[1], saved)
+      const copy = preview.match(/Copy already cut by OpenCode: (.+)\n/)?.[1]
+      assert.ok(copy)
+      assert.equal(readFileSync(copy, "utf8"), text)
+
+      const again = request([tool(`cut-${index}`, text)])
+      await outputSpill(directory, options).apply(again)
+      assert.equal(value(rows(again)[0]), preview)
+    }
+    // An already projected result stays as it is, even above the threshold.
+    const small = { thresholdChars: 100, headChars: 60, tailChars: 20 }
+    const event = request([
+      tool("twice", `${side}\n\n[17.0 MB cut; full output saved to /data/shell/a.out]\n\n${side}`),
+    ])
+    const spill = outputSpill(directory, small)
+    await spill.apply(event)
+    const once = value(rows(event)[0])
+    await spill.apply(event)
+    assert.equal(value(rows(event)[0]), once)
+  } finally {
+    rmSync(directory, { recursive: true, force: true })
+  }
+})
+
 test("cleanup removes old spill files and keeps fresh ones", async () => {
   const directory = root()
   try {

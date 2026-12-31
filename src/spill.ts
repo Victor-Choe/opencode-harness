@@ -7,6 +7,9 @@ import type { SessionRequest } from "@opencode/plugin/promise/session"
 // Stay well below the host's own 51,200-byte tool output cap, or this rarely applies.
 const defaults = { thresholdChars: 30_000, headChars: 16_000, tailChars: 4_000 }
 const marker = "[Harness spill]"
+// OpenCode's own cut notice (core/src/tool-output.ts, cutNote), left between
+// the two ends it keeps. Its file holds what this text no longer does.
+const cut = /(?:^|\n\n)\[(?:(?:part of )?lines? \d+(?:-\d+)? of \d+ cut \([^)\n]+\)|[\d.]+ (?:bytes?|KB|MB) cut); full output saved to ([^\]\n]+)\](?=\n|$)/g
 
 export type SpillOptions = {
   thresholdChars?: number
@@ -34,6 +37,15 @@ function tailSlice(text: string, count: number) {
     if (unit >= 0xdc00 && unit <= 0xdfff) start++
   }
   return text.slice(start)
+}
+
+// Output can quote other notices. The real one sits between two similar halves.
+// Never check the file: the same text must always give the same preview.
+function original(text: string) {
+  const distance = (match: RegExpExecArray) => Math.abs(match.index - text.length / 2)
+  let nearest: RegExpExecArray | undefined
+  for (const match of text.matchAll(cut)) if (!nearest || distance(match) < distance(nearest)) nearest = match
+  return nearest?.[1]
 }
 
 // Keep large tool output retrievable without carrying it in every later model
@@ -109,7 +121,7 @@ export function outputSpill(root?: string, options: SpillOptions = {}) {
     for (const length of lengths) {
       if (text.slice(length, length + 2) !== "\n\n") continue
       const rest = text.slice(length + 2)
-      const match = /^\[Harness spill\] (\d+) chars omitted from tool output \((\d+) chars total\)\.\nFull output: [^\n]+\nUse read with offset\/limit or grep on this path to access the rest\.\n\n/.exec(rest)
+      const match = /^\[Harness spill\] (\d+) chars omitted from tool output \((\d+) chars total\)\.\nFull output: [^\n]+\n(?:Copy already cut by OpenCode: [^\n]+\n)?Use read with offset\/limit or grep on this path to access the rest\.\n\n/.exec(rest)
       if (!match) continue
       const tail = rest.slice(match[0].length)
       if (tail.length > tailChars) continue
@@ -244,9 +256,10 @@ export function outputSpill(root?: string, options: SpillOptions = {}) {
         const head = headSlice(text, headChars)
         const tail = tailSlice(text, tailChars)
         const omitted = text.length - head.length - tail.length
+        const source = original(text)
         const preview = head
           + `\n\n${marker} ${omitted} chars omitted from tool output (${text.length} chars total).\n`
-          + `Full output: ${file}\n`
+          + (source ? `Full output: ${source}\nCopy already cut by OpenCode: ${file}\n` : `Full output: ${file}\n`)
           + "Use read with offset/limit or grep on this path to access the rest.\n\n"
           + tail
         if (preview.length >= text.length) return part
